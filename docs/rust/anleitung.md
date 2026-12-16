@@ -18,6 +18,13 @@ Rechenfehler oder ein Machine Check (WHEA) kommt, und geht Schritt für Schritt 
 3. **Testprogramme:** `pbo setup all` holt Prime95 und y-cruncher von der Seite des Herstellers (nur https, Prüfsumme muss
    stimmen) in den Ordner `engines` neben dem Programm. Ohne Netz: `pbo setup prime95 --from ARCHIV`. Ein anderer Ordner:
    Umgebungsvariable `PBO_ENGINES`.
+   Von Hand geht es auch: die Archive der Hersteller so neben `pbo.exe` entpacken, dass es so aussieht:
+
+   ```text
+   pbo.exe
+   engines\prime95\prime95.exe
+   engines\ycruncher\y-cruncher v0.8.7.9547b\Binaries\...
+   ```
 4. **Prüfen:** `pbo ready` sagt, was für eine Nacht ohne Aufsicht noch fehlt (Anmeldeaufgabe, automatische Anmeldung, Ruhezustand,
    Speicherplatz, Temperatur). `pbo diag` schreibt `pbo-diag.txt`, hilfreich, wenn etwas nicht erkannt wird.
 

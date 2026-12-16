@@ -19,7 +19,15 @@ struct ModuleV1 {
 /// Builds the module with the same profile this test runs under and returns the path of the library.
 fn build_module() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    let profile_dir = exe.parent().unwrap().parent().unwrap().to_path_buf();
+    // `target/<profile>`: cargo puts the test into `deps` below it, and since Rust 1.100 into `build/<package>/<hash>/out`.
+    let profile_dir = exe
+        .ancestors()
+        .find(|d| {
+            d.file_name()
+                .is_some_and(|n| n == "debug" || n == "release")
+        })
+        .expect("the test runs from cargo's target folder")
+        .to_path_buf();
     let release = profile_dir.file_name().is_some_and(|n| n == "release");
     let mut cmd = std::process::Command::new(env!("CARGO"));
     cmd.args(["build", "-p", "pbo-embed-example", "--offline"]);

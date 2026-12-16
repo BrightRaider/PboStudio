@@ -2,6 +2,13 @@
 
 Kept apart from the root `CHANGELOG.md`: the C# release workflow uses that whole file as its release text, and nothing of the Rust version has been released.
 
+## 1.2.1 — 2026-12-16
+
+### Fixed
+
+- **Prime95 could not be installed from the program** (`pbo setup prime95`, `pbo setup all`, and the window's Drivers & Engines): 1.2.0 carried the checksum of Prime95 30.19 build 20, the build it was developed with, and the address of 30.8 build 17, so the check refused every download. The address is now that of 30.19 build 20. A test fetches every address and compares it with its checksum before a release. ([#6](https://github.com/BrightRaider/PboStudio/issues/6))
+- The guide shows where the test programs belong when they are put there by hand.
+
 ## 1.2.0 — 2026-11-06
 
 The first release of the Rust version. It contains everything of 1.2.0-beta.1 (below) and what has been added since.

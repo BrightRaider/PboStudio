@@ -5,7 +5,7 @@
 //! was made with, and only then is it unpacked. A vendor that publishes a different file under the same name is not
 //! installed silently: the setup says what it got and stops, and `--accept-unverified` is the person's explicit choice.
 //!
-//! The hashes are those of the archives this program was developed against (Prime95 30.8 build 17 and y-cruncher
+//! The hashes are those of the archives this program was developed against (Prime95 30.19 build 20 and y-cruncher
 //! 0.8.7.9547b), the same builds the 1.x program fetches. Fetching uses `curl.exe` and unpacking `tar.exe`, which ship
 //! with Windows 10 and later; no network code lives in this program.
 
@@ -30,8 +30,8 @@ const ENGINES: [Engine; 2] = [
     Engine {
         name: "prime95",
         urls: &[
-            "https://www.mersenne.org/download/software/v30/30.8/p95v308b17.win64.zip",
-            "https://download.mersenne.ca/gimps/v30/30.8/p95v308b17.win64.zip",
+            "https://www.mersenne.org/download/software/v30/30.19/p95v3019b20.win64.zip",
+            "https://download.mersenne.ca/gimps/v30/30.19/p95v3019b20.win64.zip",
         ],
         vendor_hosts: &["mersenne.org", "mersenne.ca"],
         sha256: "d9475f2ff3f4a6a701abc49a86a66126cb48abd10bda6fa87039d98fa8756bca",
@@ -401,6 +401,28 @@ mod tests {
             "http://www.mersenne.org/p95.zip",
             e.vendor_hosts
         ));
+    }
+
+    /// The checksum has to be that of the file behind the address: 1.2.0 was released with the checksum of one Prime95 build
+    /// and the address of another, and nobody could install it. Fetches both programs, so it is run by hand before a release:
+    /// `cargo test -p pbo -- --ignored every_address_serves`.
+    #[test]
+    #[ignore = "downloads both test programs"]
+    fn every_address_serves_the_file_its_checksum_is_of() {
+        let dir = std::env::temp_dir().join(format!("pbo-setup-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for e in &ENGINES {
+            for i in 0..e.urls.len() {
+                let one = Engine {
+                    urls: &e.urls[i..=i],
+                    ..*e
+                };
+                let file = dir.join(format!("{}-{i}.zip", e.name));
+                fetch(&one, &file).unwrap();
+                assert_eq!(sha256_file(&file).unwrap(), e.sha256, "{}", e.urls[i]);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
