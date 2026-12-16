@@ -115,8 +115,10 @@ struct App {
     toast: Option<(String, Instant)>,
     selftest: Option<Result<(), String>>,
     readiness: Option<Vec<pbo_core::readiness::Check>>,
-    /// A setup step that is running: the name of what it installs and the channel its result comes back on.
-    setup_busy: Option<Receiver<i32>>,
+    /// A setup step that is running: the channel its result comes back on, with the reason when it failed.
+    setup_busy: Option<Receiver<Result<(), String>>>,
+    /// Why the last setup step failed; shown in Drivers & Engines until the next one is started.
+    setup_problem: Option<String>,
     /// Putting the proven values back after a cut-off run.
     restore_busy: Option<Receiver<i32>>,
     /// The last run did not end (a state file is there).
@@ -235,6 +237,7 @@ impl App {
             selftest: None,
             readiness: None,
             setup_busy: None,
+            setup_problem: None,
             restore_busy: None,
             interrupted: false,
             edit: std::collections::BTreeMap::new(),
@@ -682,12 +685,13 @@ impl App {
         let Some(rx) = &self.setup_busy else {
             return;
         };
-        if let Ok(code) = rx.try_recv() {
+        if let Ok(result) = rx.try_recv() {
             self.setup_busy = None;
             self.engine_found = stress::find_prime95().is_some();
             self.logon_task = crate::ready::logon_task_installed();
             self.logon_continue = crate::ready::logon_task_continues();
-            let msg = if code == 0 {
+            self.setup_problem = result.err();
+            let msg = if self.setup_problem.is_none() {
                 self.t(Key::SetupDone)
             } else {
                 self.t(Key::SetupFailed)
@@ -706,7 +710,7 @@ impl App {
                 self.interrupted = self.store.read_run_state().is_some();
                 self.t(Key::Restored)
             } else {
-                self.t(Key::SetupFailed)
+                self.t(Key::RestoreFailed)
             };
             self.say_toast(msg);
             self.refresh();
