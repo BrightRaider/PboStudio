@@ -240,6 +240,7 @@ impl App {
         self.logon_continue = on;
         let (tx, rx) = mpsc::channel();
         self.setup_busy = Some(rx);
+        let failed = self.t(Key::LogonTaskFailed).to_string();
         let args: Vec<String> = if on {
             vec!["on".to_string(), "--continue".to_string()]
         } else {
@@ -247,7 +248,7 @@ impl App {
         };
         std::thread::spawn(move || {
             let code = commands::autostart(&args);
-            let _ = tx.send(code);
+            let _ = tx.send(if code == 0 { Ok(()) } else { Err(failed) });
         });
     }
 
@@ -267,10 +268,11 @@ impl App {
         }
         let (tx, rx) = mpsc::channel();
         self.setup_busy = Some(rx);
+        let failed = self.t(Key::LogonTaskFailed).to_string();
         let arg = if on { "on" } else { "off" };
         std::thread::spawn(move || {
             let code = commands::autostart(&[arg.to_string()]);
-            let _ = tx.send(code);
+            let _ = tx.send(if code == 0 { Ok(()) } else { Err(failed) });
         });
     }
 
@@ -766,6 +768,19 @@ impl App {
                 ui::chip(ui_, dark, t(Key::SetupMissing), ChipKind::Accent);
             }
         });
+        // Why the last step failed stays here: a message that is gone after three seconds cannot be read or copied.
+        if let Some(problem) = &self.setup_problem {
+            let p = ui::palette(dark);
+            ui_.add(
+                egui::Label::new(
+                    egui::RichText::new(problem)
+                        .size(ui::TEXT_SMALL)
+                        .color(p.danger),
+                )
+                .wrap()
+                .selectable(true),
+            );
+        }
         ui_.separator();
         self.readiness_content(ui_, dark);
         ui_.separator();
@@ -806,10 +821,16 @@ impl App {
         if let Some(which) = install.filter(|_| !self.is_preview()) {
             let (tx, rx) = mpsc::channel();
             self.setup_busy = Some(rx);
+            self.setup_problem = None;
             let which = which.to_string();
             std::thread::spawn(move || {
-                let code = crate::setup::run(&[which]);
-                let _ = tx.send(code);
+                let mut problems = Vec::new();
+                let code = crate::setup::run_collecting(&[which], &mut problems);
+                let _ = tx.send(if code == 0 {
+                    Ok(())
+                } else {
+                    Err(problems.join("\n"))
+                });
             });
         }
     }
