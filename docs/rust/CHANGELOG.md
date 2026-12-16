@@ -2,6 +2,13 @@
 
 Kept apart from the root `CHANGELOG.md`: the C# release workflow uses that whole file as its release text, and nothing of the Rust version has been released.
 
+## Unreleased
+
+### Fixed
+
+- When installing a test program or the driver from the window fails, *Drivers & Engines* now says why (the text can be copied) and keeps it there until the next attempt. Before, the window pointed to a log that did not hold the reason.
+- The window no longer says "Set up failed" when the proven values could not be put back, or leaves it open what failed when the logon task could not be changed.
+
 ## 1.2.1 — 2026-12-16
 
 ### Fixed

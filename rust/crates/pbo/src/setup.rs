@@ -293,6 +293,11 @@ pub fn ycruncher_present() -> bool {
 }
 
 pub fn run(args: &[String]) -> i32 {
+    run_collecting(args, &mut Vec::new())
+}
+
+/// [`run`], which also gives back why something failed: the window has no console to read it from.
+pub fn run_collecting(args: &[String], problems: &mut Vec<String>) -> i32 {
     let root = engines_dir(args);
     let accept = args.iter().any(|a| a == "--accept-unverified");
     let local = args
@@ -335,6 +340,7 @@ pub fn run(args: &[String]) -> i32 {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("{e}");
+                problems.push(e);
                 1
             }
         },
@@ -367,6 +373,7 @@ pub fn run(args: &[String]) -> i32 {
                     }
                     Err(err) => {
                         eprintln!("{err}");
+                        problems.push(err);
                         code = 1;
                     }
                 }
@@ -422,6 +429,31 @@ mod tests {
                 assert_eq!(sha256_file(&file).unwrap(), e.sha256, "{}", e.urls[i]);
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn why_a_file_was_refused_is_given_back_and_nothing_is_installed() {
+        let dir = std::env::temp_dir().join(format!("pbo-setup-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("other.zip");
+        std::fs::write(&file, b"not what the checksum is of").unwrap();
+        let engines = dir.join("engines");
+        let args: Vec<String> = [
+            "prime95",
+            "--from",
+            file.to_str().unwrap(),
+            "--engines-dir",
+            engines.to_str().unwrap(),
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let mut problems = Vec::new();
+        assert_eq!(run_collecting(&args, &mut problems), 1);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("SHA-256") && problems[0].contains(ENGINES[0].sha256));
+        assert!(!engines.join("prime95").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

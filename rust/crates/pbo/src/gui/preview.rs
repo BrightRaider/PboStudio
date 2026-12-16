@@ -6,7 +6,7 @@
 use super::*;
 
 /// The names `pbo gui-preview` knows.
-pub const PREVIEWS: [&str; 21] = [
+pub const PREVIEWS: [&str; 22] = [
     // After a crash, while Auto is about to go on by itself: the countdown in the window.
     "continuing",
     // The real constructor and a scripted short run through the window: needs administrator rights.
@@ -29,6 +29,7 @@ pub const PREVIEWS: [&str; 21] = [
     "telemetry",
     "log",
     "setup",
+    "setupfailed",
     "bios",
     // Sixteen cores: the rows have to give way.
     "many",
@@ -287,7 +288,7 @@ impl App {
                 _ => None,
             },
             show_bios: name == "bios",
-            show_setup: name == "setup",
+            show_setup: name == "setup" || name == "setupfailed",
             intensity: Intensity::Fast,
             next_phase: 0,
             run_phase: 1,
@@ -368,6 +369,7 @@ impl App {
             toast: None,
             selftest: if name == "setup" { Some(Ok(())) } else { None },
             setup_busy: None,
+            setup_problem: (name == "setupfailed").then(|| format!("prime95: the file has SHA-256 {}, this version of pbo was made with {}. Not installed. The vendor may have published a newer build; if you want it anyway, run again with --accept-unverified.", "0".repeat(64), "1".repeat(64))),
             restore_busy: None,
             interrupted: name == "interrupted",
             edit: std::collections::BTreeMap::new(),
