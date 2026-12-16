@@ -128,7 +128,7 @@ fn drive(o: &Options, intensity: Intensity, named_step: bool) -> i32 {
             return 130;
         }
         // What the campaign looks at: what each core holds, what is on record, and whether anything is missing.
-        let (cores, held, knowledge, chip_limit) = {
+        let (cores, held, knowledge, chip_limit, headroom) = {
             let machine = match commands::open_machine() {
                 Ok(m) => m,
                 Err(c) => return c,
@@ -155,6 +155,7 @@ fn drive(o: &Options, intensity: Intensity, named_step: bool) -> i32 {
                 held,
                 knowledge,
                 chip_limit,
+                commands::headroom(&machine, o.guardband),
             )
         };
         let step = campaign::recommend(
@@ -164,7 +165,7 @@ fn drive(o: &Options, intensity: Intensity, named_step: bool) -> i32 {
             chip_limit,
             true,
             crate::stress::find_prime95().is_some(),
-            o.guardband,
+            &headroom,
         );
         let decision = campaign::decide(&state, &step, &held, last_clean);
         match decision.verdict {

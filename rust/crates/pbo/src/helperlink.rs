@@ -34,6 +34,9 @@ pub struct Remote {
     pub shallowest: i32,
     /// Where the search begins for a core that holds nothing yet.
     pub suggested_start: i32,
+    /// The best and the second best core; none without a ranking, or from a helper that does not say.
+    pub best: Option<usize>,
+    pub second: Option<usize>,
     pub running: bool,
     pub core: Option<u32>,
     pub margin: Option<i32>,
@@ -87,6 +90,8 @@ impl Link {
             deepest: num("deepest").unwrap_or(-30) as i32,
             shallowest: num("shallowest").unwrap_or(0) as i32,
             suggested_start: num("start").unwrap_or(0) as i32,
+            best: num("best").and_then(|c| usize::try_from(c).ok()),
+            second: num("second").and_then(|c| usize::try_from(c).ok()),
             running: get(&p, "running") == Some("true"),
             core: num("core").filter(|c| *c >= 0).map(|c| c as u32),
             margin: num("margin").map(|m| m as i32),

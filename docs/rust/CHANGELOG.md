@@ -2,10 +2,11 @@
 
 Kept apart from the root `CHANGELOG.md`: the C# release workflow uses that whole file as its release text, and nothing of the Rust version has been released.
 
-## Unreleased
+## 1.2.2 — 2026-12-16
 
 ### Fixed
 
+- **Auto never reached its last step on processors that rank their cores** and repeated the second one instead. The search locks the two best cores with two more steps of headroom than the others, but the campaign judged them without it, so it counted them as unfinished for ever. Search, campaign, estimate and the way back after a crash now ask for a core's headroom in one place, also through the helper. A new test runs the whole of Auto on simulated cores at every depth and step size. ([#9](https://github.com/BrightRaider/PboStudio/issues/9))
 - When installing a test program or the driver from the window fails, *Drivers & Engines* now says why (the text can be copied) and keeps it there until the next attempt. Before, the window pointed to a log that did not hold the reason.
 - The window no longer says "Set up failed" when the proven values could not be put back, or leaves it open what failed when the logon task could not be changed.
 

@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use crate::knowledge::{CoreKnowledge, Knowledge};
-use crate::tuner::apply_guardband;
+use crate::tuner::{apply_guardband, Headroom};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -128,7 +128,7 @@ pub fn recommend(
     chip_limit: i32,
     driver_ready: bool,
     engine_ready: bool,
-    guardband: i32,
+    headroom: &Headroom,
 ) -> NextStep {
     // Setup comes first, and the driver leads because it is the only step that also needs a restart.
     if !driver_ready {
@@ -149,7 +149,7 @@ pub fn recommend(
             // A core is open when it has room to go deeper, and also when it holds a value it is known to fail at:
             // the search works in both directions, so a BIOS value that is too aggressive is taken back up.
             let known_bad = knowledge.get(core).is_some_and(|k| k.is_known_bad(held));
-            held > apply_guardband(floor, guardband) || known_bad
+            held > apply_guardband(floor, headroom.of(*core)) || known_bad
         })
         .collect();
 

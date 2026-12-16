@@ -316,6 +316,13 @@ impl App {
             .map(|(c, v)| (c as u32, *v))
             .collect();
         let driver_ready = self.info.is_some();
+        let headroom = pbo_core::tuner::Headroom::new(
+            self.plan.guardband,
+            [info.best, info.second]
+                .into_iter()
+                .flatten()
+                .map(|c| c as u32),
+        );
         let step = campaign::recommend(
             &cores,
             &held,
@@ -323,7 +330,7 @@ impl App {
             info.deepest,
             driver_ready,
             self.engine_found,
-            self.plan.guardband,
+            &headroom,
         );
         let phase = step.stage.phase_number();
         let left = |intensity: Intensity| {
@@ -339,7 +346,7 @@ impl App {
                 &held,
                 &self.knowledge,
                 info.deepest,
-                self.plan.guardband,
+                &headroom,
                 phase.max(1),
                 self.effective_start(),
             )

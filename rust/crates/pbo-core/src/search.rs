@@ -148,6 +148,7 @@ pub fn search_core(rig: &mut dyn Rig, core: usize, p: &Params) -> Search {
 mod tests {
     use super::*;
     use crate::knowledge::{self, Knowledge};
+    use std::collections::BTreeMap;
 
     /// A simulated core: it holds up at any value at or above `threshold` and fails below it. The processor keeps at
     /// most `keeps_to` deep.
@@ -350,5 +351,63 @@ mod tests {
             .said
             .iter()
             .any(|s| s.contains("the processor keeps -40")));
+    }
+
+    /// The whole of Auto on simulated cores: recommend, search, recommend again, until it says the last step. Every depth a
+    /// core may really have, every step size, with and without a preferred core.
+    #[test]
+    fn auto_always_reaches_its_last_step() {
+        use crate::campaign::{recommend, Stage};
+        use crate::tuner::Headroom;
+        for limit in [-30, -50] {
+            for threshold in limit - 2..=0 {
+                for step in 1..=6 {
+                    for start in [-10, -20, limit] {
+                        let headroom = Headroom::new(3, [0]);
+                        // Core 0 is preferred, core 1 is not; they are otherwise the same.
+                        let mut sims = [Sim::new(threshold), Sim::new(threshold)];
+                        let mut held: BTreeMap<u32, i32> = BTreeMap::from([(0, start), (1, start)]);
+                        let case = format!(
+                            "limit {limit}, threshold {threshold}, step {step}, start {start}"
+                        );
+                        let mut searches = 0;
+                        loop {
+                            let mut k = Knowledge::new();
+                            for (c, sim) in sims.iter().enumerate() {
+                                if let Some(v) = sim.knowledge.get(&(c as u32)) {
+                                    k.insert(c as u32, *v);
+                                }
+                            }
+                            let next = recommend(&[0, 1], &held, &k, limit, true, true, &headroom);
+                            match next.stage {
+                                Stage::Confirm => break,
+                                Stage::Discover => {
+                                    for (c, sim) in sims.iter_mut().enumerate() {
+                                        let r = sim.test(c, held[&(c as u32)]);
+                                        sim.record(c, held[&(c as u32)], r);
+                                    }
+                                }
+                                _ => {
+                                    for core in next.cores {
+                                        let mut p = params(headroom.of(core));
+                                        p.model_limit = limit;
+                                        p.deepest = limit;
+                                        p.mode = Mode::Steps(step);
+                                        p.held_now = held[&core];
+                                        let sim = &mut sims[core as usize];
+                                        match search_core(sim, core as usize, &p) {
+                                            Search::Locked(v) => held.insert(core, v),
+                                            other => panic!("{case}: core {core} {other:?}"),
+                                        };
+                                    }
+                                }
+                            }
+                            searches += 1;
+                            assert!(searches <= 10, "{case}: still not done: {held:?} {k:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

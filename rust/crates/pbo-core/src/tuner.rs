@@ -52,6 +52,33 @@ pub struct Step {
     pub state: CoreState,
 }
 
+/// How much headroom each core keeps: what the person chose, and the extra of the cores the processor ranks highest. Whoever
+/// asks how far a core may go asks here: when the search locked a preferred core with the extra headroom and the campaign
+/// judged it without, the core counted as unfinished for ever and Auto never reached its last step.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Headroom {
+    guardband: i32,
+    preferred: std::collections::BTreeSet<u32>,
+}
+
+impl Headroom {
+    pub fn new(guardband: i32, preferred: impl IntoIterator<Item = u32>) -> Headroom {
+        Headroom {
+            guardband,
+            preferred: preferred.into_iter().collect(),
+        }
+    }
+
+    /// The headroom of one core.
+    pub fn of(&self, core: u32) -> i32 {
+        if self.preferred.contains(&core) {
+            self.guardband + PREFERRED_CORE_EXTRA_GUARDBAND
+        } else {
+            self.guardband
+        }
+    }
+}
+
 /// Where a core is locked, given what it actually survived. Never positive; a negative guardband counts as zero.
 pub fn apply_guardband(last_known_good: i32, guardband: i32) -> i32 {
     (last_known_good + guardband.max(0)).min(0)
