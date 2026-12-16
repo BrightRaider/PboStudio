@@ -120,6 +120,15 @@ fn dump_knowledge(k: &pbo_core::knowledge::Knowledge) -> Value {
     )
 }
 
+/// The headroom of a case: `guardband`, and the cores that keep extra in `preferred`, where it names any.
+fn headroom(input: &Value) -> pbo_core::tuner::Headroom {
+    let preferred = match &input["preferred"] {
+        Value::Null => Vec::new(),
+        list => core_list(list),
+    };
+    pbo_core::tuner::Headroom::new(int(input, "guardband"), preferred)
+}
+
 fn parse_margins(v: &Value) -> std::collections::BTreeMap<u32, i32> {
     v.as_object()
         .unwrap()
@@ -292,7 +301,7 @@ fn run(area: &str, function: &str, input: &Value) -> Option<Value> {
                 int(input, "chipLimit"),
                 input["driverReady"].as_bool().unwrap(),
                 input["engineReady"].as_bool().unwrap(),
-                int(input, "guardband"),
+                &headroom(input),
             );
             json!({
                 "stage": s.stage.name(),
@@ -597,7 +606,7 @@ fn run(area: &str, function: &str, input: &Value) -> Option<Value> {
                 &parse_margins(&input["margins"]),
                 &parse_knowledge(&input["knowledge"]),
                 int(input, "chipLimit"),
-                int(input, "guardband"),
+                &headroom(input),
                 int(input, "fromPhase"),
             );
             json!({
@@ -629,7 +638,7 @@ fn run(area: &str, function: &str, input: &Value) -> Option<Value> {
                 &parse_margins(&input["margins"]),
                 &parse_knowledge(&input["knowledge"]),
                 int(input, "chipLimit"),
-                int(input, "guardband"),
+                &headroom(input),
                 int(input, "fromPhase"),
             );
             json!({

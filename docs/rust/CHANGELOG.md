@@ -2,6 +2,12 @@
 
 Kept apart from the root `CHANGELOG.md`: the C# release workflow uses that whole file as its release text, and nothing of the Rust version has been released.
 
+## Unreleased
+
+### Fixed
+
+- **Auto never reached its last step on processors that rank their cores** and repeated the second one instead. The search locks the two best cores with two more steps of headroom than the others, but the campaign judged them without it, so it counted them as unfinished for ever. Search, campaign, estimate and the way back after a crash now ask for a core's headroom in one place, also through the helper. A new test runs the whole of Auto on simulated cores at every depth and step size. ([#9](https://github.com/BrightRaider/PboStudio/issues/9))
+
 ## 1.2.1 — 2026-12-16
 
 ### Fixed

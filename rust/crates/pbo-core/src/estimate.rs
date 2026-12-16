@@ -54,7 +54,7 @@ pub fn estimate(
     margins: &BTreeMap<u32, i32>,
     knowledge: &Knowledge,
     chip_limit: i32,
-    guardband: i32,
+    headroom: &tuner::Headroom,
     from_phase: i32,
 ) -> Estimate {
     estimate_mode(
@@ -63,7 +63,7 @@ pub fn estimate(
         margins,
         knowledge,
         chip_limit,
-        guardband,
+        headroom,
         from_phase,
         Mode::Fine,
         0,
@@ -78,7 +78,7 @@ pub fn estimate_mode(
     margins: &BTreeMap<u32, i32>,
     knowledge: &Knowledge,
     chip_limit: i32,
-    guardband: i32,
+    headroom: &tuner::Headroom,
     from_phase: i32,
     mode: Mode,
     start: i32,
@@ -91,7 +91,7 @@ pub fn estimate_mode(
         per_phase.push((
             phase,
             phase_minutes(
-                profile, phase, cores, margins, knowledge, chip_limit, guardband, mode, start,
+                profile, phase, cores, margins, knowledge, chip_limit, headroom, mode, start,
             ),
         ));
     }
@@ -109,7 +109,7 @@ fn phase_minutes(
     margins: &BTreeMap<u32, i32>,
     knowledge: &Knowledge,
     chip_limit: i32,
-    guardband: i32,
+    headroom: &tuner::Headroom,
     mode: Mode,
     start: i32,
 ) -> f64 {
@@ -128,7 +128,7 @@ fn phase_minutes(
         let held = margins.get(core).copied().unwrap_or(0);
         let k = knowledge.get(core).copied();
         let floor = k.map_or(chip_limit, |k| k.floor_for(chip_limit));
-        let target = tuner::apply_guardband(floor, guardband);
+        let target = tuner::apply_guardband(floor, headroom.of(*core));
         // A core that holds a value it is known to fail at is searched too: it is taken back up.
         let known_bad = k.is_some_and(|k| k.is_known_bad(held));
         if held <= target && !known_bad {
@@ -171,7 +171,7 @@ mod tests {
                 &held,
                 &Knowledge::new(),
                 -30,
-                3,
+                &tuner::Headroom::new(3, []),
                 2,
                 Mode::Coarse,
                 start,
@@ -190,7 +190,7 @@ mod tests {
                 &deep,
                 &Knowledge::new(),
                 -30,
-                3,
+                &tuner::Headroom::new(3, []),
                 2,
                 Mode::Coarse,
                 start,
@@ -240,7 +240,7 @@ mod tests {
             &BTreeMap::new(),
             &Knowledge::new(),
             -30,
-            3,
+            &tuner::Headroom::new(3, []),
             1,
         );
         assert_eq!(e.per_phase[0], (1, 2.0 * 6.0 * 3.0 * 2.0));
@@ -250,7 +250,15 @@ mod tests {
     #[test]
     fn a_core_already_at_its_target_costs_the_search_nothing() {
         let held: BTreeMap<u32, i32> = [(0, -27)].into();
-        let e = estimate(&profiles(), &[0], &held, &Knowledge::new(), -30, 3, 2);
+        let e = estimate(
+            &profiles(),
+            &[0],
+            &held,
+            &Knowledge::new(),
+            -30,
+            &tuner::Headroom::new(3, []),
+            2,
+        );
         assert_eq!(e.per_phase[0], (2, 0.0));
     }
 
@@ -262,7 +270,7 @@ mod tests {
             &BTreeMap::new(),
             &Knowledge::new(),
             -30,
-            3,
+            &tuner::Headroom::new(3, []),
             3,
         );
         assert_eq!(e.per_phase.len(), 1);
@@ -272,7 +280,16 @@ mod tests {
     #[test]
     fn a_proven_core_cannot_climb_so_it_costs_less() {
         let held: BTreeMap<u32, i32> = [(0, -10)].into();
-        let fresh = estimate(&profiles(), &[0], &held, &Knowledge::new(), -30, 3, 2).total_minutes;
+        let fresh = estimate(
+            &profiles(),
+            &[0],
+            &held,
+            &Knowledge::new(),
+            -30,
+            &tuner::Headroom::new(3, []),
+            2,
+        )
+        .total_minutes;
         let mut k = Knowledge::new();
         k.insert(
             0,
@@ -281,7 +298,16 @@ mod tests {
                 worst_failed: None,
             },
         );
-        let proven = estimate(&profiles(), &[0], &held, &k, -30, 3, 2).total_minutes;
+        let proven = estimate(
+            &profiles(),
+            &[0],
+            &held,
+            &k,
+            -30,
+            &tuner::Headroom::new(3, []),
+            2,
+        )
+        .total_minutes;
         assert!(proven <= fresh);
     }
 }

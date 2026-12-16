@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "area": "campaign",
+  "kind": "new",
+  "invariants": ["I13"],
+  "source": "issue 9 (a Ryzen 5 7600X, cores 2 and 3 preferred): rust/crates/pbo-core/src/campaign.rs",
+  "about": "A preferred core is locked with two more steps of headroom than the others, so the campaign has to judge it with them too. 'preferred' names those cores. Before, a core the search had just locked still counted as open, and Auto repeated its second step for ever.",
+  "cases": [
+    { "name": "every core where the search locked it, the preferred ones two steps higher: the last step", "function": "recommend",
+      "input": { "cores": [0, 1, 2, 3, 4, 5], "margins": { "0": -47, "1": -47, "2": -45, "3": -44, "4": -47, "5": -47 }, "knowledge": { "0": { "bestPassed": -50, "worstFailed": null }, "1": { "bestPassed": -50, "worstFailed": null }, "2": { "bestPassed": -50, "worstFailed": null }, "3": { "bestPassed": -49, "worstFailed": -50 }, "4": { "bestPassed": -50, "worstFailed": null }, "5": { "bestPassed": -50, "worstFailed": null } }, "chipLimit": -50, "driverReady": true, "engineReady": true, "guardband": 3, "preferred": [2, 3] },
+      "expected": { "stage": "Confirm", "profile": "Overnight", "useAutoTuner": false, "cores": [], "action": "ConfigureRun", "showProfile": true } },
+    { "name": "a preferred core with room beyond its own headroom is still searched", "function": "recommend",
+      "input": { "cores": [2, 3], "margins": { "2": -45, "3": -40 }, "knowledge": { "2": { "bestPassed": -50, "worstFailed": null }, "3": { "bestPassed": -45, "worstFailed": -50 } }, "chipLimit": -50, "driverReady": true, "engineReady": true, "guardband": 3, "preferred": [2, 3] },
+      "expected": { "stage": "Narrow", "profile": "HeavyFfts", "useAutoTuner": true, "cores": [3], "action": "ConfigureRun", "showProfile": true } },
+    { "name": "the same values on cores that are not preferred have room left", "function": "recommend",
+      "input": { "cores": [2], "margins": { "2": -45 }, "knowledge": { "2": { "bestPassed": -50, "worstFailed": null } }, "chipLimit": -50, "driverReady": true, "engineReady": true, "guardband": 3, "preferred": [] },
+      "expected": { "stage": "Narrow", "profile": "HeavyFfts", "useAutoTuner": true, "cores": [2], "action": "ConfigureRun", "showProfile": true } }
+  ]
+}

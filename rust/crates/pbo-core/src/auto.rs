@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use crate::campaign::TOTAL_PHASES;
 use crate::estimate::{self, Estimate, PhaseProfile};
 use crate::knowledge::Knowledge;
-use crate::tuner::Mode;
+use crate::tuner::{Headroom, Mode};
 
 /// The step of the search that is chosen beforehand for the quick and the balanced run: with the safety kept at the end it
 /// is as precise as a shorter step, and it takes the fewest tests.
@@ -105,7 +105,7 @@ pub fn estimate(
     margins: &BTreeMap<u32, i32>,
     knowledge: &Knowledge,
     chip_limit: i32,
-    guardband: i32,
+    headroom: &Headroom,
     from_phase: i32,
 ) -> Estimate {
     estimate_with(
@@ -115,7 +115,7 @@ pub fn estimate(
         margins,
         knowledge,
         chip_limit,
-        guardband,
+        headroom,
         from_phase,
         0,
     )
@@ -130,7 +130,7 @@ pub fn estimate_with(
     margins: &BTreeMap<u32, i32>,
     knowledge: &Knowledge,
     chip_limit: i32,
-    guardband: i32,
+    headroom: &Headroom,
     from_phase: i32,
     start: i32,
 ) -> Estimate {
@@ -140,7 +140,7 @@ pub fn estimate_with(
         margins,
         knowledge,
         chip_limit,
-        guardband,
+        headroom,
         from_phase,
         mode,
         start,
@@ -154,7 +154,16 @@ mod tests {
     fn total(i: Intensity) -> f64 {
         let cores: Vec<u32> = (0..8).collect();
         let held: BTreeMap<u32, i32> = cores.iter().map(|c| (*c, -10)).collect();
-        estimate(i, &cores, &held, &Knowledge::new(), -30, 3, 1).total_minutes
+        estimate(
+            i,
+            &cores,
+            &held,
+            &Knowledge::new(),
+            -30,
+            &Headroom::new(3, []),
+            1,
+        )
+        .total_minutes
     }
 
     #[test]
@@ -207,7 +216,15 @@ mod tests {
                 worst_failed: Some(-27),
             },
         );
-        let e = estimate(Intensity::Normal, &[0], &held, &k, -30, 0, 2);
+        let e = estimate(
+            Intensity::Normal,
+            &[0],
+            &held,
+            &k,
+            -30,
+            &Headroom::new(0, []),
+            2,
+        );
         assert!(
             e.per_phase[0].1 > 0.0,
             "a core that is too deep still has to be searched"

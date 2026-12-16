@@ -567,13 +567,11 @@ fn report_interrupted(session: &mut Session) {
     session.store.clear_run_state();
 }
 
-/// The extra headroom for the cores the processor ranks highest.
-fn extra_headroom(preferred: &std::collections::BTreeSet<usize>, core: usize) -> i32 {
-    if preferred.contains(&core) {
-        tuner::PREFERRED_CORE_EXTRA_GUARDBAND
-    } else {
-        0
-    }
+/// The headroom every core keeps on this processor: the search, the campaign, the estimate and the way back after a crash all
+/// ask here.
+pub(crate) fn headroom(machine: &Machine, guardband: i32) -> tuner::Headroom {
+    let preferred = machine.preferred_cores();
+    tuner::Headroom::new(guardband, preferred.into_iter().map(|c| c as u32))
 }
 
 /// After a crash: every core gets its proven value back before anything else happens. The core that crashed is
@@ -581,9 +579,9 @@ fn extra_headroom(preferred: &std::collections::BTreeSet<usize>, core: usize) ->
 fn restore_proven(session: &mut Session, guardband: i32) {
     let (_, shallowest) = session.machine.allowed_range();
     let chip_limit = session.machine.allowed_range().0;
-    let preferred = session.machine.preferred_cores();
+    let headroom = headroom(session.machine, guardband);
     for core in 0..session.machine.cores {
-        let guardband = guardband + extra_headroom(&preferred, core);
+        let guardband = headroom.of(core as u32);
         let k = session.knowledge.get(&(core as u32)).copied();
         let target = match k {
             Some(k) if k.worst_failed.is_some() => {
@@ -741,6 +739,7 @@ pub fn tune_with(o: &Options, events: Option<std::sync::mpsc::Sender<Event>>) ->
     let model_limit = machine.family.start_depth;
     let held_now = machine.read_margins().unwrap_or_default();
     let preferred = machine.preferred_cores();
+    let headroom = headroom(&machine, o.guardband);
     if !preferred.is_empty() {
         let list: Vec<String> = preferred.iter().map(|c| c.to_string()).collect();
         session.say(&format!(
@@ -774,7 +773,7 @@ pub fn tune_with(o: &Options, events: Option<std::sync::mpsc::Sender<Event>>) ->
             .get(&(core as u32))
             .copied()
             .unwrap_or_default();
-        let gb = o.guardband + extra_headroom(&preferred, core);
+        let gb = headroom.of(core as u32);
         let mut safe = Safe {
             machine: &machine,
             core,
@@ -1359,15 +1358,8 @@ pub fn estimate_cmd(args: &[String]) -> i32 {
         }
     };
     // From the phase the campaign is on, the one the window's Auto would start: what is already proven is not counted.
-    let next = campaign::recommend(
-        &cores,
-        &held,
-        &knowledge,
-        chip_limit,
-        true,
-        true,
-        o.guardband,
-    );
+    let headroom = headroom(&machine, o.guardband);
+    let next = campaign::recommend(&cores, &held, &knowledge, chip_limit, true, true, &headroom);
     // The steps the window starts from, unless the command line named its own.
     let mode = if rest.iter().any(|a| a == "--fine" || a == "--step") {
         o.mode
@@ -1381,7 +1373,7 @@ pub fn estimate_cmd(args: &[String]) -> i32 {
         &held,
         &knowledge,
         chip_limit,
-        o.guardband,
+        &headroom,
         next.stage.phase_number().max(1),
         o.start
             .map(|n| -(n as i32))

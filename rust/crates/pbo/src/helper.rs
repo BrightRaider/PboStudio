@@ -100,6 +100,12 @@ impl Handler for Helper {
                 let (deepest, shallowest) = self.machine.allowed_range();
                 let start =
                     pbo_core::families::suggested_start(&self.machine.family, self.machine.x3d);
+                let rank = |r| {
+                    crate::gui::ranked(&self.machine, r)
+                        .map_or("null".to_string(), |c: usize| c.to_string())
+                };
+                let best = rank(pbo_core::quality::Rank::GoldStar);
+                let second = rank(pbo_core::quality::Rank::SilverStar);
                 let finished = self
                     .run
                     .as_ref()
@@ -116,7 +122,7 @@ impl Handler for Helper {
                     })
                     .unwrap_or_default();
                 format!(
-                    "{{\"ok\":true,\"cpu\":\"{}\",\"family\":\"{}\",\"verified\":{},\"cores\":{},\"margins\":\"{margins}\",\"running\":{running},\"core\":{core},\"finished\":{finished},\"margin\":{margin},\"seconds\":{seconds},\"deepest\":{deepest},\"shallowest\":{shallowest},\"start\":{start}}}",
+                    "{{\"ok\":true,\"cpu\":\"{}\",\"family\":\"{}\",\"verified\":{},\"cores\":{},\"margins\":\"{margins}\",\"running\":{running},\"core\":{core},\"finished\":{finished},\"margin\":{margin},\"seconds\":{seconds},\"deepest\":{deepest},\"shallowest\":{shallowest},\"start\":{start},\"best\":{best},\"second\":{second}}}",
                     escape(&self.machine.brand),
                     escape(self.machine.family.name),
                     self.machine.family.verified,

@@ -321,8 +321,8 @@ impl App {
             deepest: r.deepest,
             shallowest: r.shallowest,
             suggested_start: r.suggested_start,
-            best: None,
-            second: None,
+            best: r.best,
+            second: r.second,
         });
         self.held = r.margins.clone();
     }
@@ -834,7 +834,7 @@ impl eframe::App for App {
 }
 
 /// The core that holds `rank` in the processor's own ranking, if there is one.
-fn ranked(machine: &Machine, rank: pbo_core::quality::Rank) -> Option<usize> {
+pub(crate) fn ranked(machine: &Machine, rank: pbo_core::quality::Rank) -> Option<usize> {
     let cppc = machine.cppc();
     pbo_core::quality::core_qualities(machine.cores, cppc.as_deref())
         .into_iter()
