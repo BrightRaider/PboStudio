@@ -4,7 +4,7 @@
 per-core stress testing with direct SMU Curve Optimizer read/write in a single native GUI
 (.NET 9 / Avalonia UI), so you can test a value and apply it without rebooting into the BIOS.
 
-> **PboStudio 1.2.0 is the Rust version**: one `pbo.exe` that is both the window and the command line, with Auto in three phases, crash recovery and a time that is shown before it starts (it matched in the run that was checked). Download it from the [release `rust-v1.2.0`](../../releases/tag/rust-v1.2.0); the guide is [`docs/rust/anleitung.md`](docs/rust/anleitung.md) (German), the changes and what is not verified are in [`docs/rust/CHANGELOG.md`](docs/rust/CHANGELOG.md). It is not code-signed (the checksums are in the release) and was checked on one Ryzen 7 5800X3D. **Everything below describes the C# version 1.1.3**, which stays available under its own releases.
+> **PboStudio 1.2.1 is the Rust version**: one `pbo.exe` that is both the window and the command line, with Auto in three phases, crash recovery and a time that is shown before it starts (it matched in the run that was checked). Download it from the [release `rust-v1.2.1`](../../releases/tag/rust-v1.2.1); the guide is [`docs/rust/anleitung.md`](docs/rust/anleitung.md) (German), the changes and what is not verified are in [`docs/rust/CHANGELOG.md`](docs/rust/CHANGELOG.md). It is not code-signed (the checksums are in the release) and was checked on one Ryzen 7 5800X3D. **Everything below describes the C# version 1.1.3**, which stays available under its own releases.
 
 > **Status: 1.1.3.** 459 tests, and the tuning loop verified end to end on an AMD Ryzen 7 5800X3D:
 > values written to the SMU before each measurement, Prime95 pinned to a single core, a full
