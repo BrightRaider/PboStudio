@@ -1,0 +1,18 @@
+Evidence e9: the temperature register (THM, SMN 0x59800) on a Ryzen 7 5800X3D
+Date: 2026-12-18, 00:54, pbo diag of 1.3.0 (pbo.exe 1e3b0bef...5bd9), elevated, read-only, idle desktop.
+
+Why: 1.3.0 takes the temperature from this register wherever the PM table layout is not checked on hardware
+(Zen 4 and newer, issue 11). Here, on Zen 3, the table is checked, so both can be read side by side.
+
+From the report:
+  PM table version : 0x00380905
+  layout           : Zen 3 (checked on hardware)
+  temperature      : 56.2 °C   (limit 90.0 °C)
+  temperature (THM register 0x59800): 61.9 °C   (raw 0x6EFB0000)
+
+Decoding by hand: 0x6EFB0000 >> 21 = 887, times 0.125 = 110.875 °C; bit 19 (range select) is set, minus 49 = 61.875 °C.
+
+What it shows: the register answers through PawnIO, its decoding gives a believable temperature, and it lies a few
+degrees above the table's value. The table value is an average, the register is Tctl at that moment (HWiNFO shows
+the two as "CPU Die (average)" and "CPU (Tctl/Tdie)"). The two were read one after the other, not at the same instant.
+Not shown: the register on a Zen 4 processor.
