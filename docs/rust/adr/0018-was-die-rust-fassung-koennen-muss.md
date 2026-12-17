@@ -1,6 +1,6 @@
 # ADR-0018: Was die Rust-Fassung können muss
 
-- **Status:** Umgesetzt (an der Hardware gesehen: Punkt 2 und 8, [Beleg](../evidence/e7-5800x3d-other-cores-at-0.txt), dazu Ausschalten und Zurückrufen, ein echter Absturz in der Erkennung und die Nachricht an einen Empfänger auf demselben Rechner; nicht gesehen: Punkt 1 ohne Treiber; noch nicht veröffentlicht)
+- **Status:** Umgesetzt (an der Hardware gesehen: Punkt 2 und 8, [Beleg](../evidence/e7-5800x3d-other-cores-at-0.txt), dazu Ausschalten und Zurückrufen, ein echter Absturz in der Erkennung und die Nachricht an einen Empfänger auf demselben Rechner; nicht gesehen: Punkt 1 ohne Treiber; veröffentlicht als Vorabversion 1.3.0 am 2026-12-18)
 - **Datum:** 2026-12-16
 
 ## Kontext

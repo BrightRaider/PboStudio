@@ -360,9 +360,15 @@ mod around_a_run_tests {
     }
 
     #[test]
-    fn this_windows_has_the_function_for_a_restore_point_and_hands_out_its_firmware_table() {
-        // Only looked up, not called: a test makes no restore point.
-        assert!(set_restore_point().is_some());
+    fn the_function_for_a_restore_point_is_found_where_windows_has_it_and_the_firmware_table_is_handed_out(
+    ) {
+        // Only looked up, not called: a test makes no restore point. Windows Server (the build machines among them)
+        // has no system restore; there the lookup finds nothing and a run says so and goes on without one.
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let library = std::path::Path::new(&root)
+            .join("System32")
+            .join("srclient.dll");
+        assert_eq!(set_restore_point().is_some(), library.exists());
         assert!(smbios().is_some_and(|t| t.len() > 100));
     }
 
