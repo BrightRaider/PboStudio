@@ -114,6 +114,7 @@ impl Handler for Helper {
                 let margins = self
                     .machine
                     .read_margins()
+                    .map(crate::parking::shown)
                     .map(|m| {
                         m.iter()
                             .map(|v| v.to_string())
@@ -174,6 +175,9 @@ impl Handler for Helper {
                 if core >= self.machine.cores {
                     return fail("no such core");
                 }
+                let Some(_lock) = os::RunLock::acquire() else {
+                    return fail(commands::ALREADY_TESTING);
+                };
                 // A family nobody has checked proves the write path on this core first.
                 if pbo_core::families::needs_selftest(&self.machine.family) {
                     match self.machine.selftest(core) {
@@ -215,14 +219,7 @@ impl Handler for Helper {
                     seconds: None,
                 });
                 os::reset_cancel();
-                std::thread::spawn(move || {
-                    let code = if tune {
-                        commands::tune_with(&options, Some(tx.clone()))
-                    } else {
-                        commands::run_with(&options, Some(tx.clone()))
-                    };
-                    let _ = tx.send(Event::Finished(code));
-                });
+                std::thread::spawn(move || commands::work(&options, tune, tx));
                 "{\"ok\":true}".to_string()
             }
             Some("stop") => {

@@ -204,6 +204,12 @@ mod tests {
         .ok()?;
         // Let it start up and begin to compute.
         std::thread::sleep(Duration::from_millis(2000));
+        // With something else on that processor (a game, a build) the shares measured below say nothing about the pulses.
+        let free = child.measure_load(Duration::from_millis(1000));
+        if free < 0.9 {
+            eprintln!("the processor is busy with something else ({free:.2} left): not run");
+            return None;
+        }
         Some(child)
     }
 

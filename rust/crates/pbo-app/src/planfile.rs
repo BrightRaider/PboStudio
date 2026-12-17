@@ -50,7 +50,9 @@ impl Plan {
              transient = \"{}\"\n\
              on_error = \"{}\"\n\
              notify = {}\n\
-             ycruncher = \"{}\"\n",
+             ycruncher = \"{}\"\n\
+             isolate = {}\n\
+             pause = {}\n",
             cores.join(", "),
             value("engine"),
             // "auto" is a word, not a number, and is written as one.
@@ -72,12 +74,15 @@ impl Plan {
             value("on_error"),
             value("notify"),
             value("ycruncher"),
+            value("isolate"),
+            value("pause"),
         )
     }
 
     /// A plan from the text of a plan file. Missing keys keep the recommendation.
     pub fn from_toml(text: &str) -> Result<Plan, String> {
         let mut plan = Plan::recommended();
+        let mut isolate_said = false;
         for (n, raw) in text.lines().enumerate() {
             let line = n + 1;
             let content = strip_comment(raw).trim().to_string();
@@ -115,8 +120,13 @@ impl Plan {
                 }
                 continue;
             }
+            isolate_said |= key == "isolate";
             plan.set(key, &value)
                 .map_err(|e| format!("line {line}: {e}"))?;
+        }
+        // A file from before 1.3.0 does not say it: a search has the other cores out of the way, a test leaves them alone.
+        if !isolate_said {
+            plan.isolate = plan.search != crate::plan::Search::Off;
         }
         Ok(plan)
     }
@@ -139,6 +149,13 @@ fn strip_comment(line: &str) -> &str {
 mod tests {
     use super::*;
     use crate::plan::{Engine, Search};
+
+    #[test]
+    fn an_older_file_without_isolation_tests_without_and_searches_with_it() {
+        let read = |search: &str| Plan::from_toml(&format!("search = \"{search}\"\n")).unwrap();
+        assert!(!read("off").isolate);
+        assert!(read("coarse").isolate);
+    }
 
     #[test]
     fn a_plan_survives_its_file() {

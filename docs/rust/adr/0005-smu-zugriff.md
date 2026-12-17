@@ -1,6 +1,7 @@
 # ADR-0005: SMU-Zugriff — direkt am Treiber, datengetriebene Familientabellen
 
-- **Status:** Vorgeschlagen — Kern von Gate G0 und G4
+- **Status:** Umgesetzt. Geändert 2026-12-16 mit Zustimmung des Eigentümers; die frühere Fassung steht in der Git-Historie.
+  Ergänzung zu Punkt 3 am 2026-12-18 vorgeschlagen (Issue 11) und schon gebaut, Zustimmung des Eigentümers offen
 - **Datum:** 2026-11-04
 
 ## Kontext
@@ -22,35 +23,37 @@ einsammeln**, nicht zufällig.
 
 ## Entscheidung
 
-1. **Rust spricht den Treiber direkt an** (`windows-sys`, `DeviceIoControl`). Die signierten Module werden unverändert
-   mitgeliefert, mit festem SHA-256 und Verweis auf den Release 0.2.4.
-2. **`Smu` ist ein Merkmal (Trait)** über einem `Device`-Merkmal. Tests ersetzen das Gerät durch ein **aufgezeichnetes
-   Gespräch**: Die C#-Anwendung zeichnet auf der 5800X3D jede Anfrage und Antwort auf; Rust spielt sie ab. So ist die
-   SMU-Schicht ohne Hardware prüfbar und gegen die laufende C#-Version abgeglichen.
-3. **Familientabelle als Daten, nicht als Code:** `data/families.toml`. Pro Familie: Codename, Mailbox und
-   Befehls-IDs für CO lesen/schreiben, Layout der PM-Tabelle (Version → Positionen), Kernlayout, **CO-Tiefe**,
-   **`verified`** (`hardware` / `source` / `none`) und **`source`** (Datei und Zeile oder Commit). Ein Eintrag ohne CO-Befehl
-   ist ein Schreibverbot, kein Ratespiel.
-4. **Die Tabelle wird beim Portieren aus der C#-Bibliothek erzeugt und per Hand geprüft**, einschließlich der Kommentare
-   im Quelltext. Jede Zahl behält ihre Herkunft.
-5. **Der Prüfstatus ist sichtbar:** im Log, im Bericht und in der Oberfläche. „Ungeprüft" ist ein erlaubter Zustand, „still
-   falsch" nicht (Invariante I12).
-6. **Rücklesen ist Pflicht** jenseits von −30 (I1), die Kernadressierung kommt aus der Fuse-Maske (I3).
+1. **Rust spricht den Treiber direkt an** (`windows-sys`, `DeviceIoControl`). Die signierten Module (Release 0.2.4) werden
+   unverändert eingebettet.
+2. **Die Prozessorfamilien stehen an einer Stelle im Code**, `pbo_core::families`, mit Tests und Vektoren: Generation, Befehle für
+   CO lesen und schreiben, Startwert und größte Tiefe, Spannungsquelle, **geprüft oder nicht**. Eine Familie ohne CO-Befehl
+   bekommt nichts geschrieben.
+3. **„Ungeprüft" ist sichtbar**, im Fenster, im Protokoll und in `pbo diag`. Still falsch ist nicht erlaubt: eine unbekannte
+   Tabelle ergibt keinen Messwert statt eines geratenen.
+   *Ergänzung, vorgeschlagen 2026-12-18:* Bekannt ist eine Tabelle auch, wenn die Offset-Tabelle der Bibliothek
+   (`PowerTable.cs`) zeigt, dass vor den gelesenen Einträgen nichts eingefügt wurde: die Raphael-Versionen 0x5400xx und
+   0x5401xx wie 0x540004, nicht 0x540208. Die Temperatur kommt aus dem THM-Register (SMN 0x59800, wie `GetCpuTemperature`
+   der Bibliothek), wo die Tabelle nicht auf der Hardware geprüft ist. Das Register haben alle Zen-Generationen, es braucht
+   keine Tabelle. Der Kopf des Protokolls nennt die Tabellenversion und ob das Register antwortet.
+4. **Auf einer ungeprüften Familie beweist sich der Schreibweg zuerst:** den eigenen Wert jedes Kerns schreiben und zurücklesen.
+5. **Jeder Schreibzugriff wird zurückgelesen**, und die Kernadressierung kommt aus der Fuse-Maske. Geht sie nicht auf, wird nichts
+   geschrieben. Eine leere Antwort ist ein Fehler und keine 0.
 
 ## Alternativen
 
 - **Eine `PawnIOLib.dll` mitliefern und laden.** Zusätzliche Datei, zusätzlicher Angriffsweg, kein Gewinn.
 - **Die C#-Bibliothek über FFI aufrufen.** Hebt den Zweck des Wechsels auf (Laufzeit, Größe).
 - **Weiter upstream folgen.** Nicht möglich ohne .NET.
+- **Familien als Datei `families.toml`** und **aufgezeichnete Gespräche mit dem Prozessor** (frühere Fassung). Verworfen: die Tabelle im
+  Code prüft der Compiler, eine zweite Quelle wäre eine Fehlerquelle mehr; eine Aufzeichnung prüft nur, ob sich nichts geändert
+  hat, und das sieht man am echten Gerät.
 
 ## Folgen
 
-- **Wir übernehmen die Pflege für Zen 4 und Zen 5.** Das ist die größte Einzelgefahr des Wechsels ([Plan](../README.md#was-gegen-den-wechsel-spricht)).
-- Die Tester aus den Issues sind Teil des Plans, nicht ein Nebeneffekt.
-- Neue Prozessoren heißen: eine Zeile in `families.toml`, mit Quelle, zunächst `verified = none`.
+- Wir pflegen Zen 4 und Zen 5 selbst. Das geht nur mit Rückmeldungen von Testern; `pbo diag` und `pbo report` sind dafür da.
+- Eine neue Familie ist ein Eintrag in `families.rs` mit Herkunft, zunächst ungeprüft.
 
 ## Prüfung
 
-Gate **G0:** Der Prototyp liest auf der 5800X3D CO −20/−25/−30/−30/−28/−30/−30/−30, Temperatur/PPT/TDC/EDC und die 16
-APIC-Ids identisch zu C#. Gate **G4:** abgespieltes Gespräch grün; Zen 3 `hardware`; Zen 4 `hardware` durch einen Tester,
-sonst ausdrücklich `none`.
+`pbo selftest` auf jeder Familie, die als geprüft gilt; `pbo diag` eines Testers, bevor eine Familie den Vermerk bekommt. Bisher
+trägt ihn nur Zen 3 (Vermeer).

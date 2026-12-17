@@ -1,6 +1,6 @@
 # ADR-0012: Prüfstrategie
 
-- **Status:** Vorgeschlagen
+- **Status:** Abgelöst durch [ADR-0016](0016-wann-etwas-fertig-ist.md) (2026-12-16)
 - **Datum:** 2026-11-04
 
 ## Kontext

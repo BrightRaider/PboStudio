@@ -283,6 +283,42 @@ fn install(
     }
 }
 
+fn driver_missing() -> bool {
+    // Access denied is a driver that is there and a program without rights.
+    !matches!(
+        pbo_smu::driver_status(),
+        Ok(()) | Err(pbo_smu::Error::DriverUnavailable(5))
+    )
+}
+
+/// Everything the program needs, with one click: the installer of the driver first, because it needs the person, then both test
+/// programs while it is open, and then it waits for the driver to be there.
+pub fn everything(problems: &mut Vec<String>) -> i32 {
+    let mut code = 0;
+    let mut waiting = false;
+    if driver_missing() {
+        match install_pawnio(None) {
+            Ok(()) => waiting = true,
+            Err(e) => {
+                problems.push(format!("PawnIO: {e}"));
+                code = 1;
+            }
+        }
+    }
+    code |= run_collecting(&["all".to_string()], problems);
+    if waiting {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        while driver_missing() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        if driver_missing() {
+            problems.push("PawnIO is still not there: finish its installer and press the button again. If it was finished, restart Windows once.".into());
+            code = 1;
+        }
+    }
+    code
+}
+
 /// Whether each test program is where the program looks for it.
 pub fn prime95_present() -> bool {
     crate::stress::find_prime95().is_some()
@@ -429,6 +465,19 @@ mod tests {
                 assert_eq!(sha256_file(&file).unwrap(), e.sha256, "{}", e.urls[i]);
             }
         }
+        // The installer of the driver as well: the one button fetches it, too.
+        let driver = Engine {
+            urls: &[PAWNIO_URL],
+            vendor_hosts: PAWNIO_HOSTS,
+            ..ENGINES[0]
+        };
+        let file = dir.join("PawnIO_setup.exe");
+        fetch(&driver, &file).unwrap();
+        let hash = sha256_file(&file).unwrap();
+        assert!(
+            hash.eq_ignore_ascii_case(download::PAWNIO_INSTALLER_SHA256),
+            "{hash}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

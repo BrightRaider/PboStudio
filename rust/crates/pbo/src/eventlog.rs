@@ -101,6 +101,28 @@ pub fn unexpected_shutdowns(since: &str) -> Vec<WheaEvent> {
     all
 }
 
+/// The first orderly shutdown Windows logged after `since` (event 6006, "the event log service was stopped"): its time.
+pub fn first_orderly_shutdown(since: &str) -> Option<String> {
+    let xpath = format!(
+        "*[System[Provider[@Name='EventLog'] and (EventID=6006) and TimeCreated[@SystemTime>'{since}']]]"
+    );
+    query("System", &xpath, false, 1)
+        .into_iter()
+        .next()
+        .map(|e| e.time)
+}
+
+/// When Windows has started since `since`, as Unix seconds (event 6005, "the event log service was started").
+pub fn starts(since: &str) -> Vec<i64> {
+    let xpath = format!(
+        "*[System[Provider[@Name='EventLog'] and (EventID=6005) and TimeCreated[@SystemTime>'{since}']]]"
+    );
+    query("System", &xpath, false, 200)
+        .iter()
+        .filter_map(|e| whea::epoch_seconds(&e.time))
+        .collect()
+}
+
 /// When the System log was last cleared (event 104), if it ever was: what it held before is gone, and nothing
 /// found in it says anything about the time before.
 pub fn cleared_at() -> Option<String> {

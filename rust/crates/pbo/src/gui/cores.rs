@@ -63,10 +63,11 @@ impl App {
 
         let margin = 12.0;
         let head_h = 26.0;
-        let gap = 4.0;
+        // Sixteen cores in the smallest window: closer together, and all of them there.
+        let gap = if cores > 12 { 2.0 } else { 4.0 };
         let legend_h = 22.0;
         let rows_room = height - 2.0 * margin - head_h - legend_h - 10.0;
-        let row_h = ((rows_room - gap * (cores as f32 - 1.0)) / cores as f32).clamp(26.0, 60.0);
+        let row_h = ((rows_room - gap * (cores as f32 - 1.0)) / cores as f32).clamp(21.0, 60.0);
 
         let surface = ui::Surface {
             margin,
@@ -91,7 +92,7 @@ impl App {
                     check,
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui_| {
-                        if w::checkbox(ui_, dark, &mut all, "").changed() {
+                        if w::checkbox(ui_, dark, &mut all, "").changed() && editable {
                             // All cores on, or every one of them off: not "all but the first".
                             self.plan.cores.clear();
                             self.none_selected = !all;
@@ -184,8 +185,22 @@ impl App {
         let cores = info.cores;
 
         let held = self.held.get(core).copied();
-        let shown = self.edit.get(&core).copied().or(held);
-        let changed = matches!((self.edit.get(&core), held), (Some(e), Some(h)) if *e != h);
+        // Under a run the row shows what the core holds at this moment, not a value that was typed and never applied.
+        let shown = if editable {
+            self.edit.get(&core).copied().or(held)
+        } else {
+            held
+        };
+        // Where the core stood when the run began, as long as the run or its result is on the screen.
+        let moved = self
+            .run_from
+            .as_ref()
+            .and_then(|from| from.get(core))
+            .zip(held)
+            .filter(|(from, held)| *from != held)
+            .map(|(from, held)| format!("{from} \u{2192} {held}"));
+        let changed =
+            editable && matches!((self.edit.get(&core), held), (Some(e), Some(h)) if *e != h);
         let k = self.knowledge.get(&(core as u32)).copied();
         let clock = self.last_sample.core_clocks.get(core).copied().flatten();
         let active = running_core == Some(core);
@@ -263,7 +278,8 @@ impl App {
             |ui_| {
                 ui_.spacing_mut().item_spacing.x = 0.0;
                 let mut on = selected;
-                if w::checkbox(ui_, dark, &mut on, "").changed() {
+                // Which cores are tested is not changed under a run: Auto asks for them again before each step.
+                if w::checkbox(ui_, dark, &mut on, "").changed() && editable {
                     if self.none_selected {
                         // Nothing was chosen: this one is the first.
                         self.none_selected = false;
@@ -375,7 +391,10 @@ impl App {
                     }
                 }
                 if active {
-                    ui::chip(ui_, dark, t(Key::StateTestingNow), ChipKind::Accent);
+                    let text = moved.as_deref().unwrap_or(t(Key::StateTestingNow));
+                    ui::chip(ui_, dark, text, ChipKind::Accent);
+                } else if let Some(text) = &moved {
+                    ui::chip(ui_, dark, text, ChipKind::Info);
                 } else {
                     match k {
                         Some(k) if k.worst_failed.is_some() => {

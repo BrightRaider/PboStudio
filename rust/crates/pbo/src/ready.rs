@@ -69,19 +69,9 @@ pub fn gather(run_hours: f64) -> Inputs {
     };
     // The temperature needs the processor, so it is only read when this program may.
     if let Ok(machine) = Machine::open() {
-        if let Some((version, _)) = machine.smu.resolve_pm_table() {
-            if let (Some(table), Some(layout)) = (
-                machine
-                    .smu
-                    .read_pm_table(pbo_core::pm::table_size(version).unwrap_or(0x994)),
-                pbo_core::pm::layout_for(version),
-            ) {
-                if let Some(s) = layout.read(&table) {
-                    inputs.temperature_now = s.temp_now;
-                    inputs.temperature_limit = s.temp_limit;
-                }
-            }
-        }
+        let s = machine.sample();
+        inputs.temperature_now = s.temperature;
+        inputs.temperature_limit = s.temp_limit;
     }
     inputs
 }

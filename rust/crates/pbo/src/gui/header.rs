@@ -77,6 +77,7 @@ impl App {
         let mut open_setup = false;
         let mut toggle_lang = false;
         let mut toggle_theme = false;
+        let mut toggle_agent = false;
 
         // Priority order: what the person looks at first comes first, and what does not fit is dropped from the end.
         let readings = [
@@ -230,6 +231,28 @@ impl App {
                             let (rect, _) = ui_
                                 .allocate_exact_size(egui::Vec2::splat(10.0), egui::Sense::hover());
                             ui_.painter().circle_filled(rect.center(), 3.5, wcolor);
+                            // The switch for an agent (ADR-0017): turned here by hand and nowhere else.
+                            if self.agent.is_some() || (self.is_preview() && has_access) {
+                                let on = self.agent_allowed;
+                                let acting = self
+                                    .agent_acted
+                                    .is_some_and(|at| at.elapsed() < Duration::from_secs(10));
+                                ui_.add_space(4.0);
+                                let turned = w::switch(ui_, dark, on, on && acting);
+                                ui_.add_space(-4.0);
+                                let name = ui_.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(t(Key::AgentName).to_uppercase())
+                                            .size(ui::TEXT_SMALL)
+                                            .color(if on { p.accent } else { p.muted }),
+                                    )
+                                    .sense(egui::Sense::click()),
+                                );
+                                let r = (turned | name).on_hover_text(t(Key::AgentTip));
+                                if r.clicked() {
+                                    toggle_agent = true;
+                                }
+                            }
                         },
                     );
                 },
@@ -279,6 +302,9 @@ impl App {
             } else {
                 Lang::De
             };
+        }
+        if toggle_agent {
+            self.agent_allowed = !self.agent_allowed;
         }
         if toggle_theme {
             self.dark = !self.dark;

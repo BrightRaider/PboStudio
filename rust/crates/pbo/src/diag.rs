@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use pbo_core::{coremap, cpu, margin, pm, pstate, topology, voltage};
+use pbo_core::{coremap, cpu, margin, pm, pstate, thermal, topology, voltage};
 use pbo_os as os;
 use pbo_smu::{AmdFamily17, RyzenSmu};
 use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
@@ -195,6 +195,9 @@ pub fn run(args: &[String]) -> i32 {
                                         r.line(format!("  PPT              : {}   (limit {})", f(s.ppt_now, "W"), f(s.ppt_limit, "W")));
                                         r.line(format!("  TDC              : {}   (limit {})", f(s.tdc_now, "A"), f(s.tdc_limit, "A")));
                                         r.line(format!("  EDC              : {}   (limit {})", f(s.edc_now, "A"), f(s.edc_limit, "A")));
+                                        if layout.vcore_now.is_some() {
+                                            r.line(format!("  core voltage     : {}", f(s.vcore_now, "V")));
+                                        }
                                     }
                                     None => r.problem("the table is too short for its layout"),
                                 }
@@ -212,6 +215,19 @@ pub fn run(args: &[String]) -> i32 {
                 }
             }
             None => r.problem("the PM table could not be resolved"),
+        }
+    }
+
+    // The temperature register answers without the PM table, on every Zen generation.
+    if let Some(amd) = &amd {
+        match amd.read_smn(thermal::CUR_TEMP) {
+            Some(raw) => r.line(format!(
+                "  temperature (THM register {:#X}): {}   (raw {raw:#010X})",
+                thermal::CUR_TEMP,
+                thermal::celsius(raw, &os::brand_string())
+                    .map_or("not believable".to_string(), |t| format!("{t:.1} °C"))
+            )),
+            None => r.problem("the temperature register could not be read"),
         }
     }
 

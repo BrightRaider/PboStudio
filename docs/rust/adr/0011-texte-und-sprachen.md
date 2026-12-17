@@ -1,6 +1,6 @@
 # ADR-0011: Texte und Sprachen
 
-- **Status:** Vorgeschlagen
+- **Status:** Umgesetzt, Stand 2026-12-16 ([Übersicht](README.md))
 - **Datum:** 2026-11-04
 
 ## Kontext
@@ -19,8 +19,7 @@ Test-Hilfskonstrukte aufzuspüren.
 3. **Texte mit Zahlen sind Formate, nicht Sätze:** Dauer, Wert, Kern kommen als Argumente. Keine geratenen Größen im Text.
 4. **UX-Regeln aus 1.1 sind Teil der Spezifikation** (`spec/ux.md`): eine Empfehlung statt vieler Optionen; Erklärungen stehen im
    Tooltip, die Fakten auf dem Bildschirm; keine Fachbegriffe, wo ein Satz reicht.
-5. **Ton wie in der Signatur** ([ADR-0009](0009-oberflaeche.md)): kurz, ruhig, ohne Ausrufezeichen. Das wird in der
-   Design-Beschreibung festgehalten, bevor Texte entstehen.
+5. **Ton wie in der Signatur** ([ADR-0009](0009-oberflaeche.md)): kurz, ruhig, ohne Ausrufezeichen. 
 
 ## Alternativen
 

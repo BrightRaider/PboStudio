@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use pbo_core::families::{self, Family, Vcore};
-use pbo_core::{coremap, cpu, margin, pm, pstate, topology, voltage};
+use pbo_core::{coremap, cpu, margin, pm, pstate, thermal, topology, voltage};
 use pbo_os as os;
 use pbo_smu::{AmdFamily17, RyzenSmu};
 use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
@@ -243,15 +243,49 @@ impl Machine {
             .collect()
     }
 
-    /// One telemetry reading: the PM table, the core voltage plane and each core's own VID.
+    /// The control temperature from the THM register. It does not need the PM table, so it is there on every Zen
+    /// generation, also where the table's layout is not known.
+    pub fn thm_temperature(&self) -> Option<f32> {
+        self.amd
+            .read_smn(thermal::CUR_TEMP)
+            .and_then(|raw| thermal::celsius(raw, &self.brand))
+    }
+
+    /// Where the readings come from on this machine, in one line for the head of the log: the PM table version and
+    /// whether its layout is known, and whether the temperature register answers. A report then says at once why a
+    /// value is missing.
+    pub fn telemetry_source(&self) -> String {
+        let table = match self.smu.resolve_pm_table() {
+            None => "PM table could not be found".to_string(),
+            Some((version, _)) => match pm::layout_for(version) {
+                Some(l) if l.verified => format!("PM table {version:#08X} ({}, checked on hardware)", l.name),
+                Some(l) => format!(
+                    "PM table {version:#08X} ({}, positions from the library, not checked on hardware)",
+                    l.name
+                ),
+                None => format!("PM table {version:#08X} (layout not known: no power or current readings)"),
+            },
+        };
+        let thm = match self.thm_temperature() {
+            Some(t) => format!("temperature register {t:.1} C"),
+            None => "temperature register not readable".to_string(),
+        };
+        format!("{table}; {thm}")
+    }
+
+    /// One telemetry reading: the PM table, the temperature register, the core voltage and each core's own VID.
     pub fn sample(&self) -> Sample {
         let mut s = Sample::default();
+        let mut table_checked = false;
+        let mut table_vcore = None;
         if let Some((version, _)) = self.smu.resolve_pm_table() {
             let size = pm::table_size(version).unwrap_or(0x994);
             if let (Some(table), Some(layout)) =
                 (self.smu.read_pm_table(size), pm::layout_for(version))
             {
                 if let Some(snap) = layout.read(&table) {
+                    table_checked = layout.verified;
+                    table_vcore = snap.vcore_now;
                     s.temperature = snap.temp_now;
                     s.ppt_watts = snap.ppt_now;
                     s.tdc_amps = snap.tdc_now;
@@ -261,6 +295,13 @@ impl Machine {
                     s.tdc_limit = snap.tdc_limit;
                     s.edc_limit = snap.edc_limit;
                 }
+            }
+        }
+        // A table checked on this generation keeps its own temperature, which belongs with its limit. Anywhere else
+        // the register is the surer source; the table's value stays only if the register gives none.
+        if !table_checked {
+            if let Some(t) = self.thm_temperature() {
+                s.temperature = Some(t);
             }
         }
         s.core_clocks = self.clocks();
@@ -275,6 +316,9 @@ impl Machine {
                 .amd
                 .read_smn(core_plane)
                 .map(|c| voltage::svi2(voltage::svi2_telemetry_code(c)));
+        }
+        if s.core_volts.is_none() {
+            s.core_volts = table_vcore.map(f64::from);
         }
         s.core_vids = (0..self.cores)
             .map(|core| {

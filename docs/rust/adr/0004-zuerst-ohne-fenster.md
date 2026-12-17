@@ -1,6 +1,6 @@
 # ADR-0004: Zuerst ohne Fenster — Zustandsmaschine im Kern
 
-- **Status:** Vorgeschlagen
+- **Status:** Umgesetzt, Stand 2026-12-16 ([Übersicht](README.md))
 - **Datum:** 2026-11-04
 
 ## Kontext

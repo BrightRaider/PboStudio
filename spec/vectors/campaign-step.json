@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "area": "campaign",
+  "kind": "new",
+  "invariants": ["I13"],
+  "source": "review of 2026-12-16: rust/crates/pbo-core/src/campaign.rs (is_open)",
+  "about": "A search in steps of 'step' ends with the edge known to within one step, and the campaign has to accept that. Before, it looked one count below the failure, whatever the step was: a core the search had just locked still counted as open, the second search found the same value, and Auto ended as stalled before its proof. Without 'step' it is 1, which is what the cases from before meant.",
+  "cases": [
+    { "name": "steps of 5, held at -25, failed at -30, locked at -22: the proof is next", "function": "recommend",
+      "input": { "cores": [0], "margins": { "0": -22 }, "knowledge": { "0": { "bestPassed": -25, "worstFailed": -30 } }, "chipLimit": -30, "driverReady": true, "engineReady": true, "guardband": 3, "preferred": [], "step": 5 },
+      "expected": { "stage": "Confirm", "profile": "Overnight", "useAutoTuner": false, "cores": [], "action": "ConfigureRun", "showProfile": true } },
+    { "name": "the same core with single steps has something left to find", "function": "recommend",
+      "input": { "cores": [0], "margins": { "0": -22 }, "knowledge": { "0": { "bestPassed": -25, "worstFailed": -30 } }, "chipLimit": -30, "driverReady": true, "engineReady": true, "guardband": 3, "preferred": [], "step": 1 },
+      "expected": { "stage": "Narrow", "profile": "HeavyFfts", "useAutoTuner": true, "cores": [0], "action": "ConfigureRun", "showProfile": true } },
+    { "name": "a failure further off than one step leaves room", "function": "recommend",
+      "input": { "cores": [0], "margins": { "0": -7 }, "knowledge": { "0": { "bestPassed": -10, "worstFailed": -20 } }, "chipLimit": -30, "driverReady": true, "engineReady": true, "guardband": 3, "preferred": [], "step": 5 },
+      "expected": { "stage": "Narrow", "profile": "HeavyFfts", "useAutoTuner": true, "cores": [0], "action": "ConfigureRun", "showProfile": true } },
+    { "name": "a core that fails at 0 is not searched: the curve is not what makes it fail", "function": "recommend",
+      "input": { "cores": [0], "margins": { "0": 0 }, "knowledge": { "0": { "bestPassed": null, "worstFailed": 0 } }, "chipLimit": -30, "driverReady": true, "engineReady": true, "guardband": 3, "preferred": [], "step": 5 },
+      "expected": { "stage": "Confirm", "profile": "Overnight", "useAutoTuner": false, "cores": [], "action": "ConfigureRun", "showProfile": true } }
+  ]
+}

@@ -2,8 +2,8 @@
 //!
 //! `recommend` has one correct answer at any moment: set up the driver, then an engine, then make the first
 //! measuring run, then search the cores that still have room, then confirm. A core has room when it holds a value
-//! shallower than where the search would lock it (its floor plus headroom); leaving the headroom out was a loop, in
-//! which a core the search had just finished still counted as open. `decide` says whether the campaign runs the
+//! shallower than where the search would lock it ([`is_open`]); whatever the search knows and this does not is a loop, in
+//! which a core the search had just finished still counts as open (first the headroom, then the step). `decide` says whether the campaign runs the
 //! next step, is done, has stalled (the same step over the same values twice) or needs setup. Vectors:
 //! `spec/vectors/campaign.json`.
 
@@ -120,7 +120,51 @@ impl NextStep {
     }
 }
 
-/// What to run now. `margins` holds what each core holds at this moment; a core without an entry holds zero.
+/// What a core gets back after a run that was cut off. `own` is what it was holding for itself then. A program that was only closed
+/// leaves test values and parked cores behind: each gets its own value back, unless it is known to fail at it. After a crash nothing
+/// but what is proven is written.
+pub fn value_to_put_back(
+    known: Option<&CoreKnowledge>,
+    own: Option<i32>,
+    crashed: bool,
+    chip_limit: i32,
+    guardband: i32,
+) -> Option<i32> {
+    let known = known.copied().unwrap_or_default();
+    match own.filter(|v| !crashed && !known.is_known_bad(*v)) {
+        Some(own) => Some(own),
+        None => proven_value(&known, chip_limit, guardband),
+    }
+}
+
+/// Whether a core still has something to search, for a search in steps of `step`. The search, the campaign and the estimate have
+/// to agree on it, so it is said here once.
+///
+/// * A core that holds a value it is known to fail at is taken back up. At 0 there is nothing to take back: the curve is not
+///   what makes it fail.
+/// * A core whose edge is known to within one step is locked above the deepest value that held.
+/// * Any other core may go down to its floor.
+pub fn is_open(
+    held: i32,
+    known: Option<&CoreKnowledge>,
+    chip_limit: i32,
+    guardband: i32,
+    step: i32,
+) -> bool {
+    let known = known.copied().unwrap_or_default();
+    if known.is_known_bad(held) {
+        return held < 0;
+    }
+    let deepest = match known.best_passed {
+        Some(best) if known.is_bracketed(step) => best,
+        _ => known.floor_for(chip_limit),
+    };
+    held > apply_guardband(deepest, guardband)
+}
+
+/// What to run now. `margins` holds what each core holds at this moment; a core without an entry holds zero. `step` is how far
+/// one step of the search goes.
+#[allow(clippy::too_many_arguments)]
 pub fn recommend(
     cores: &[u32],
     margins: &BTreeMap<u32, i32>,
@@ -129,6 +173,7 @@ pub fn recommend(
     driver_ready: bool,
     engine_ready: bool,
     headroom: &Headroom,
+    step: i32,
 ) -> NextStep {
     // Setup comes first, and the driver leads because it is the only step that also needs a restart.
     if !driver_ready {
@@ -143,13 +188,13 @@ pub fn recommend(
         .copied()
         .filter(|core| {
             let held = margins.get(core).copied().unwrap_or(0);
-            let floor = knowledge
-                .get(core)
-                .map_or(chip_limit, |k| k.floor_for(chip_limit));
-            // A core is open when it has room to go deeper, and also when it holds a value it is known to fail at:
-            // the search works in both directions, so a BIOS value that is too aggressive is taken back up.
-            let known_bad = knowledge.get(core).is_some_and(|k| k.is_known_bad(held));
-            held > apply_guardband(floor, headroom.of(*core)) || known_bad
+            is_open(
+                held,
+                knowledge.get(core),
+                chip_limit,
+                headroom.of(*core),
+                step,
+            )
         })
         .collect();
 
@@ -184,6 +229,20 @@ pub fn recommend(
 pub fn back_off_to(knowledge: &CoreKnowledge, chip_limit: i32, guardband: i32) -> i32 {
     (knowledge.floor_for(chip_limit) + guardband.max(0)).min(0)
 }
+
+/// What a core is put back to after a crash: where the search would lock it on what is known. With a value on record that
+/// held, that is this value plus the headroom, never anything deeper: the counts between it and the failure were never tested.
+/// `None` when nothing is known about the core.
+pub fn proven_value(knowledge: &CoreKnowledge, chip_limit: i32, guardband: i32) -> Option<i32> {
+    match (knowledge.best_passed, knowledge.worst_failed) {
+        (Some(best), _) => Some(apply_guardband(best, guardband)),
+        (None, Some(_)) => Some(back_off_to(knowledge, chip_limit, guardband)),
+        (None, None) => None,
+    }
+}
+
+/// How many steps one Auto takes at most: the campaign has three, and a core that fails the proof adds two more each time.
+const MAX_RUNS: u32 = 12;
 
 /// What a step looked like when it ran: its stage and the values of its cores. Two runs with the same signature
 /// changed nothing between them.
@@ -274,5 +333,79 @@ pub fn decide(
     Decision {
         verdict: Verdict::Run,
         phase_number: step.stage.phase_number(),
+    }
+}
+
+/// One Auto, from its first step to its end: what it has done so far, and whether there is a next step. `pbo auto`, the window
+/// and the simulation in the tests of `search` all go through this one, so that what is tested is what runs. Each of them asks
+/// [`recommend`] for a step, asks [`Auto::next`] whether to take it, takes it, and says [`Auto::ended`].
+#[derive(Debug, Clone, Default)]
+pub struct Auto {
+    state: State,
+    /// The step that is running: its stage, its cores and the values before it.
+    running: Option<(Stage, Vec<u32>, BTreeMap<u32, i32>)>,
+    last_failed: bool,
+    /// Go on proving after the proof has passed, round after round, until someone stops it or a core fails.
+    keep_proving: bool,
+    /// The rounds of the proof every core has passed, with the values the cores hold now.
+    proven_rounds: u32,
+    /// The rounds of the proof that were run on top of the first, which do not count towards `MAX_RUNS`.
+    on_top: u32,
+}
+
+impl Auto {
+    /// One that does not end with the first proof that passes.
+    pub fn keep_proving() -> Auto {
+        Auto {
+            keep_proving: true,
+            ..Auto::default()
+        }
+    }
+
+    /// The proof goes on after Auto has ended; `rounds` were passed before with the values the cores hold.
+    pub fn go_on_proving(rounds: u32) -> Auto {
+        Auto {
+            proven_rounds: rounds,
+            ..Auto::keep_proving()
+        }
+    }
+
+    /// The rounds of the proof every core has passed since a value was last changed.
+    pub fn proven_rounds(&self) -> u32 {
+        self.proven_rounds
+    }
+
+    /// Whether `step` is to be run over the values in `held`. With `Verdict::Run` it counts as running from here on. More steps
+    /// than `MAX_RUNS` are a campaign that does not get anywhere.
+    pub fn next(&mut self, step: &NextStep, held: &BTreeMap<u32, i32>) -> Verdict {
+        let verdict = decide(&self.state, step, held, !self.last_failed).verdict;
+        let once_more = verdict == Verdict::Done && self.keep_proving;
+        if verdict != Verdict::Run && !once_more {
+            return verdict;
+        }
+        // A round more of the proof is no sign of getting nowhere.
+        self.on_top += u32::from(once_more);
+        if !once_more && self.state.runs_done.saturating_sub(self.on_top) >= MAX_RUNS {
+            return Verdict::Stalled;
+        }
+        self.running = Some((step.stage, step.cores.clone(), held.clone()));
+        Verdict::Run
+    }
+
+    /// The step that was running has ended, with every core through it (`clean`) or not.
+    pub fn ended(&mut self, clean: bool) {
+        if let Some((stage, cores, before)) = self.running.take() {
+            self.state.ran(stage, &cores, &before);
+            match (stage, clean) {
+                (Stage::Confirm, true) => self.proven_rounds += 1,
+                _ => self.proven_rounds = 0,
+            }
+        }
+        self.last_failed = !clean;
+    }
+
+    /// Whether the last step went through.
+    pub fn last_clean(&self) -> bool {
+        !self.last_failed
     }
 }

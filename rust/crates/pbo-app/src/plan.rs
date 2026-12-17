@@ -83,27 +83,35 @@ pub struct Step {
     pub engine: Engine,
     pub mode: Prime95Mode,
     pub fft: FftPreset,
+    /// y-cruncher's plain program, which makes little heat and keeps the clock up, instead of the one for this processor.
+    pub light: bool,
+    /// In the rhythm of a game, whatever the plan says about load changes.
+    pub game: bool,
 }
 
 impl Step {
-    /// `engine:mode:fft`, for files and the command line.
+    /// `engine:mode:fft`, for files and the command line; `ycruncher-light` is its plain program, and `:game` at the end the
+    /// rhythm of a game.
     pub fn to_text(self) -> String {
         format!(
-            "{}:{}:{}",
-            match self.engine {
-                Engine::Prime95 => "prime95",
-                Engine::YCruncher => "ycruncher",
+            "{}:{}:{}{}",
+            match (self.engine, self.light) {
+                (Engine::Prime95, _) => "prime95",
+                (Engine::YCruncher, false) => "ycruncher",
+                (Engine::YCruncher, true) => "ycruncher-light",
             },
             self.mode.name().to_ascii_lowercase(),
-            self.fft.to_text()
+            self.fft.to_text(),
+            if self.game { ":game" } else { "" }
         )
     }
 
     pub fn from_text(text: &str) -> Option<Step> {
         let mut parts = text.split(':');
-        let engine = match parts.next()? {
-            "prime95" => Engine::Prime95,
-            "ycruncher" => Engine::YCruncher,
+        let (engine, light) = match parts.next()? {
+            "prime95" => (Engine::Prime95, false),
+            "ycruncher" => (Engine::YCruncher, false),
+            "ycruncher-light" => (Engine::YCruncher, true),
             _ => return None,
         };
         let mode = match parts.next().unwrap_or("avx2") {
@@ -114,7 +122,18 @@ impl Step {
             _ => return None,
         };
         let fft = FftPreset::from_name(parts.next().unwrap_or("Smallest"))?;
-        parts.next().is_none().then_some(Step { engine, mode, fft })
+        let game = match parts.next() {
+            None => false,
+            Some("game") => true,
+            Some(_) => return None,
+        };
+        parts.next().is_none().then_some(Step {
+            engine,
+            mode,
+            fft,
+            light,
+            game,
+        })
     }
 }
 
@@ -150,6 +169,10 @@ pub struct Plan {
     pub notify: bool,
     /// Which algorithms y-cruncher runs.
     pub yc_set: pbo_core::engine::YcSet,
+    /// The other cores at 0 while one is tested, so that an error can only be that core's own.
+    pub isolate: bool,
+    /// Seconds of rest between two cores, for them to cool down.
+    pub pause: u32,
 }
 
 impl Plan {
@@ -172,22 +195,31 @@ impl Plan {
             on_error: pbo_core::onerror::OnError::default(),
             notify: true,
             yc_set: pbo_core::engine::YcSet::default(),
+            isolate: true,
+            pause: 0,
         }
     }
 
     /// One step of Auto's campaign as a plan: the step's test list, on the cores it names (all chosen ones when it names
     /// none), the time per test of the intensity, one round, and the search of `base` only where the step searches. The
     /// window and `pbo auto` both build their steps here, so they run the same thing. `None` when the step names no test
-    /// list that exists.
+    /// list that exists. `proof_round` says which loads the proof takes this time.
     pub fn campaign_step(
         step: &pbo_core::campaign::NextStep,
         base: &Plan,
         intensity: pbo_core::auto::Intensity,
+        proof_round: u32,
     ) -> Option<Plan> {
         let profile = pbo_core::profiles::by_id(step.profile.name())?;
         let mut plan = Plan::from_profile(&profile, base);
         plan.seconds_per_test = intensity.minutes(step.stage.phase_number().max(1)) * 60;
         plan.rounds = 1;
+        // While it is found out what a core holds, the others are out of the way; in the proof all values have to hold together.
+        let proof = step.stage == pbo_core::campaign::Stage::Confirm;
+        plan.isolate = !proof;
+        if proof {
+            plan.take_loads(&pbo_core::proof::loads(proof_round));
+        }
         if !step.cores.is_empty() {
             plan.cores = step.cores.iter().map(|c| *c as usize).collect();
         }
@@ -197,6 +229,24 @@ impl Plan {
             Search::Off
         };
         Some(plan)
+    }
+
+    /// Takes the loads of a round of the proof as the steps of the plan.
+    fn take_loads(&mut self, loads: &[pbo_core::proof::Load]) {
+        let mut steps = loads.iter().map(|l| Step {
+            engine: match l.engine {
+                pbo_core::profiles::Engine::Prime95 => Engine::Prime95,
+                pbo_core::profiles::Engine::YCruncher => Engine::YCruncher,
+            },
+            mode: l.mode,
+            fft: l.fft,
+            light: l.light,
+            game: l.game,
+        });
+        if let Some(first) = steps.next() {
+            (self.engine, self.mode, self.fft) = (first.engine, first.mode, first.fft);
+        }
+        self.then = steps.collect();
     }
 
     /// A plan from one of the ready-made test lists: its steps, its time per core and its threads. A test list tests at the
@@ -210,6 +260,8 @@ impl Plan {
             },
             mode: l.mode,
             fft: l.fft,
+            light: false,
+            game: false,
         };
         let first = profile.legs.first().map(step);
         Plan {
@@ -229,6 +281,8 @@ impl Plan {
             on_error: keep.on_error,
             notify: keep.notify,
             yc_set: keep.yc_set,
+            isolate: false,
+            pause: keep.pause,
         }
     }
 
@@ -264,6 +318,8 @@ impl Plan {
             self.on_error != r.on_error,
             self.notify != r.notify,
             self.yc_set != r.yc_set,
+            self.isolate != (self.search != Search::Off),
+            self.pause != r.pause,
         ]
         .iter()
         .filter(|d| **d)
@@ -334,6 +390,15 @@ impl Plan {
         if self.search != Search::Off && self.start > 0 {
             parts.push(format!("--start {}", self.start));
         }
+        // A search parks the other cores and a test does not, unless it is said.
+        match (self.search != Search::Off, self.isolate) {
+            (true, false) => parts.push("--together".into()),
+            (false, true) => parts.push("--isolate".into()),
+            _ => {}
+        }
+        if self.pause > 0 {
+            parts.push(format!("--pause {}", self.pause));
+        }
         parts.join(" ")
     }
 
@@ -362,13 +427,17 @@ impl Plan {
         let per_test = seconds * legs * rounds;
         let mut slots: u64 = 0;
         let chosen = self.cores_or_all(total_cores);
-        // Handing the load from every core to every other visits each core many times; only the first visit searches.
+        // Handing the load from every core to every other visits each core many times; a search visits it once.
         let visits = if self.order == pbo_core::order::CoreOrder::Pairs && chosen.len() > 1 {
             (chosen.len() * (chosen.len() - 1) * 2) as u64
         } else {
             chosen.len() as u64
         };
-        let extra_visits = visits - chosen.len() as u64;
+        let extra_visits = if self.search == Search::Off {
+            visits - chosen.len() as u64
+        } else {
+            0
+        };
         for core in chosen {
             slots += match self.search.mode() {
                 None => 1,
@@ -376,8 +445,14 @@ impl Plan {
                     let k = knowledge.get(&(core as u32)).copied().unwrap_or_default();
                     let floor = k.floor_for(chip_limit);
                     let margin = held.get(&(core as u32)).copied().unwrap_or(0);
-                    tuner::worst_case_slots(margin, floor, mode, i32::MAX, k.best_passed.is_none())
-                        .max(1) as u64
+                    tuner::worst_case_slots(
+                        margin,
+                        floor,
+                        mode,
+                        i32::MAX,
+                        k.undervolt_passed().is_none(),
+                    )
+                    .max(1) as u64
                 }
             };
         }
@@ -388,6 +463,21 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_with_the_light_program_or_the_rhythm_of_a_game_is_read_back() {
+        for (light, game) in [(false, false), (true, false), (false, true), (true, true)] {
+            let s = Step {
+                engine: Engine::YCruncher,
+                mode: Prime95Mode::Sse,
+                fft: FftPreset::Custom(36, 248),
+                light,
+                game,
+            };
+            assert_eq!(Step::from_text(&s.to_text()), Some(s));
+        }
+        assert_eq!(Step::from_text("prime95:sse:Small:play"), None);
+    }
     use pbo_core::knowledge::CoreKnowledge;
 
     #[test]
@@ -396,6 +486,8 @@ mod tests {
             engine: Engine::YCruncher,
             mode: Prime95Mode::Avx2,
             fft: FftPreset::Smallest,
+            light: false,
+            game: false,
         };
         let plan = Plan {
             cores: vec![0, 1],
@@ -621,6 +713,7 @@ mod tests {
             search: Search::Off,
             seconds_per_test: 30,
             smt: true,
+            isolate: false,
             ..Plan::recommended()
         };
         assert_eq!(
@@ -727,7 +820,7 @@ mod tests {
             action: Action::ConfigureRun,
             show_profile: false,
         };
-        let plan = Plan::campaign_step(&narrow, &base, Intensity::Fast).unwrap();
+        let plan = Plan::campaign_step(&narrow, &base, Intensity::Fast, 0).unwrap();
         assert_eq!(plan.cores, vec![4]);
         assert_eq!(plan.search, Search::stepping(5));
         assert_eq!(plan.rounds, 1);
@@ -739,9 +832,28 @@ mod tests {
             cores: Vec::new(),
             ..narrow
         };
-        let plan = Plan::campaign_step(&discover, &base, Intensity::Fast).unwrap();
+        let plan = Plan::campaign_step(&discover, &base, Intensity::Fast, 0).unwrap();
         assert_eq!(plan.cores, vec![0, 1, 4]);
         assert_eq!(plan.search, Search::Off);
         assert_eq!(plan.seconds_per_test, Intensity::Fast.minutes(1) * 60);
+        // The others are out of the way while it is found out what a core holds.
+        assert!(plan.isolate);
+        let confirm = NextStep {
+            profile: Profile::Overnight,
+            stage: Stage::Confirm,
+            use_auto_tuner: false,
+            cores: Vec::new(),
+            action: Action::ConfigureRun,
+            show_profile: false,
+        };
+        let proof = |round| Plan::campaign_step(&confirm, &base, Intensity::Fast, round).unwrap();
+        // In the proof all values hold together, with every kind of load, and other loads the next time.
+        assert!(!proof(0).isolate);
+        assert_eq!(proof(0).then.len() + 1, pbo_core::proof::LOADS as usize);
+        assert!(proof(0).then.iter().any(|s| s.game));
+        assert_ne!(
+            (proof(0).fft, proof(0).then.clone()),
+            (proof(1).fft, proof(1).then.clone())
+        );
     }
 }

@@ -1,6 +1,6 @@
 # ADR-0009: Oberfläche — dieselbe Handschrift wie die anderen Programme des Eigentümers, ohne deren Quelltext
 
-- **Status:** Entschieden vom Eigentümer. Die Oberfläche der anderen Programme wird 1:1 übernommen, als eine Art Signatur;
+- **Status:** Umgesetzt. Entschieden vom Eigentümer, gekürzt 2026-12-16. Die Oberfläche der anderen Programme wird 1:1 übernommen, als eine Art Signatur;
   deren Quelltext darf nicht ins öffentliche Repository, Farben und Maße schon.
 - **Datum:** 2026-11-04
 
@@ -21,13 +21,10 @@ Sprache einfügen.
 
 Der Quelltext der anderen Programme des Eigentümers ist **privat und bleibt es**. Daraus folgt:
 
-1. **Nichts davon wird kopiert, auch nicht abgetippt.** `pbo-ui` ist neu geschrieben, gegen eine **Design-Beschreibung**
-   (`docs/design.md`, öffentlich): Farbwerte, Schrift, Rundungen, Abstände, Größen, Verhalten der Bausteine in Worten und
-   Bildern. Die Beschreibung ist die Quelle der Wahrheit für das Aussehen; sie hält beide Programme zusammen, ohne dass eines
-   vom anderen abhängt.
+1. **Nichts davon wird kopiert, auch nicht abgetippt.** `pbo-ui` ist neu geschrieben. Farben, Schrift, Rundungen
+   und Größen stehen dort als benannte Werte; sie sind die Quelle der Wahrheit für das Aussehen.
 2. **Kein gemeinsames Crate.** Ein `ui-kit`, das beide benutzen, müsste öffentlich sein, und damit auch der Code, der heute
-   privat ist. Die Gefahr, dass beide Programme auseinanderlaufen, ist der Preis; sie wird über die Design-Beschreibung und
-   eine Vorschau mit Bildvergleich begrenzt (Punkt 6).
+   privat ist. Die Gefahr, dass beide Programme auseinanderlaufen, ist der Preis; sie wird in Kauf genommen.
 3. **Dieses Verzeichnis nennt keine Interna des privaten Projekts** (Dateien, Typen, Schnittstellen). Es beschreibt nur, was
    ein Nutzer sieht, und die öffentlich bekannten Zahlen.
 
@@ -50,9 +47,9 @@ Der Quelltext der anderen Programme des Eigentümers ist **privat und bleibt es*
    - **Funktionsfarben:** *bestanden*, *Gefahr*, *Info*, neben dem Akzent, als Ergänzung der Palette.
 5. **Der Akzent wird Bernstein.** Das ist eine sichtbare Änderung gegenüber 1.x und **gewollt**: Der Akzent ist der
    erkennbarste Teil der Signatur. Grün bleibt die Farbe für „bestanden".
-6. **Oberflächentests:** Jeder Zustand aus [ADR-0004](0004-zuerst-ohne-fenster.md) bekommt eine **Vorschau ohne die
-   Anwendung** und ein Bildschirmfoto, das gegen eine Referenz verglichen wird. Das ersetzt das, was in dieser Sitzung von
-   Hand per PowerShell-Bildschirmausschnitt ging.
+6. **Jeder Zustand hat eine Vorschau** (`pbo gui-preview`), ohne Prozessor und ohne den Bildschirm des Nutzers. Wer die Oberfläche
+   ändert, sieht sie sich an, auch im kleinsten Fenster. Ein automatischer Bildvergleich lohnt nicht: er schlägt bei jeder
+   gewollten Änderung an.
 
 ## Alternativen
 
@@ -64,7 +61,7 @@ Der Quelltext der anderen Programme des Eigentümers ist **privat und bleibt es*
 
 ## Folgen
 
-- Das Aussehen ist als Entscheidung fertig; die Arbeit liegt in den neuen Bausteinen und in einer genauen Design-Beschreibung.
+- Das Aussehen ist als Entscheidung fertig.
 - Neu schreiben heißt, dass Feinheiten (Abstände, Zustände beim Überfahren, Fokus) einmal **nachgemessen** werden müssen,
   nicht nachgebaut aus dem Gedächtnis. Das geschieht an Bildschirmfotos der anderen Programme, nicht an deren Quelltext.
 - egui ist ein Sofortmodus-Toolkit: Die Kernliste mit 16 bis 32 Zeilen und ein Graph, der alle 2 s Daten bekommt, sind
@@ -77,4 +74,4 @@ Der Quelltext der anderen Programme des Eigentümers ist **privat und bleibt es*
 ## Prüfung
 
 Gate **G5:** Eine Person, die das Programm nie gesehen hat, startet ohne Hilfe einen sinnvollen Lauf; jeder Zustand hat eine
-Vorschau mit Referenzbild; `pbo-ui` hängt nur von `pbo-app` ab; im Repository liegt kein Quelltext aus dem privaten Projekt.
+Vorschau; `pbo-ui` hängt nur von `pbo-app` ab; im Repository liegt kein Quelltext aus dem privaten Projekt.

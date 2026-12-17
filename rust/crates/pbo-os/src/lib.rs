@@ -325,6 +325,149 @@ impl Child {
     }
 }
 
+/// The tables the firmware hands to Windows (SMBIOS), without the header Windows puts before them. Needs no rights.
+pub fn smbios() -> Option<Vec<u8>> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemFirmwareTable;
+    const RSMB: u32 = u32::from_be_bytes(*b"RSMB");
+    const HEADER: usize = 8;
+    let size = unsafe { GetSystemFirmwareTable(RSMB, 0, std::ptr::null_mut(), 0) };
+    let mut table = vec![0u8; size as usize];
+    let got = unsafe { GetSystemFirmwareTable(RSMB, 0, table.as_mut_ptr(), size) };
+    if got == 0 || got > size || table.len() < HEADER {
+        return None;
+    }
+    table.truncate(got as usize);
+    Some(table.split_off(HEADER.min(table.len())))
+}
+
+#[cfg(test)]
+mod around_a_run_tests {
+    use super::*;
+
+    #[test]
+    fn whether_the_lock_is_taken_is_seen_without_taking_it() {
+        let name = format!("PboStudio_Test_{}", std::process::id());
+        assert!(!RunLock::is_named_taken(&name));
+        let held = RunLock::named(&name);
+        assert!(held.is_some() && RunLock::is_named_taken(&name));
+        assert!(
+            RunLock::is_named_taken(&name),
+            "asking twice changes nothing"
+        );
+        drop(held);
+        assert!(!RunLock::is_named_taken(&name));
+        assert!(RunLock::named(&name).is_some());
+    }
+
+    #[test]
+    fn this_windows_has_the_function_for_a_restore_point_and_hands_out_its_firmware_table() {
+        // Only looked up, not called: a test makes no restore point.
+        assert!(set_restore_point().is_some());
+        assert!(smbios().is_some_and(|t| t.len() > 100));
+    }
+
+    #[test]
+    fn a_moment_is_shown_as_the_clock_on_the_wall_showed_it() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let (a, b) = (local_from_epoch(now).unwrap(), local_time());
+        // A minute may turn over between the two.
+        assert!((a.hour, a.minute) == (b.hour, b.minute) || a.second > 50 || b.second < 10);
+        assert_eq!(local_from_epoch(1_790_000_000).map(|t| t.year), Some(2026));
+    }
+}
+
+/// How an attempt at a restore point ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestorePoint {
+    Made,
+    /// System protection is off in Windows.
+    Off,
+    /// Windows gave this error number.
+    Failed(u32),
+}
+
+type SetRestorePoint = unsafe extern "system" fn(
+    *const windows_sys::Win32::System::Restore::RESTOREPOINTINFOW,
+    *mut windows_sys::Win32::System::Restore::STATEMGRSTATUS,
+) -> i32;
+
+/// Windows' own function, from the system folder. It is looked up when it is needed: editions without System Restore do not have
+/// it, and the program has to start there as well.
+fn set_restore_point() -> Option<SetRestorePoint> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    let name = wide(OsStr::new("srclient.dll"));
+    unsafe {
+        let library = LoadLibraryExW(
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if library.is_null() {
+            return None;
+        }
+        let f = GetProcAddress(library, c"SRSetRestorePointW".as_ptr().cast())?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            SetRestorePoint,
+        >(f))
+    }
+}
+
+/// Makes a restore point of Windows. Needs administrator rights and can take a few minutes, so it runs on a thread of its own and
+/// is waited for at most `limit`.
+pub fn restore_point(description: &str, limit: std::time::Duration) -> RestorePoint {
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    use windows_sys::Win32::System::Restore::{
+        BEGIN_SYSTEM_CHANGE, END_SYSTEM_CHANGE, MODIFY_SETTINGS, RESTOREPOINTINFOW, STATEMGRSTATUS,
+    };
+    const SERVICE_DISABLED: u32 = 1058;
+    const TIMED_OUT: u32 = 1460;
+    const NOT_FOUND: u32 = 127;
+    let Some(call) = set_restore_point() else {
+        return RestorePoint::Failed(NOT_FOUND);
+    };
+    let text: Vec<u16> = OsStr::new(description).encode_wide().take(63).collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = unsafe {
+            let com = CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32);
+            let mut info = RESTOREPOINTINFOW {
+                dwEventType: BEGIN_SYSTEM_CHANGE,
+                dwRestorePtType: MODIFY_SETTINGS,
+                llSequenceNumber: 0,
+                szDescription: [0; 256],
+            };
+            let mut description = [0u16; 256];
+            description[..text.len()].copy_from_slice(&text);
+            info.szDescription = description;
+            let mut status: STATEMGRSTATUS = std::mem::zeroed();
+            let made = call(&info, &mut status) != 0;
+            let error = status.nStatus;
+            if made {
+                info.dwEventType = END_SYSTEM_CHANGE;
+                info.llSequenceNumber = status.llSequenceNumber;
+                call(&info, &mut status);
+            }
+            if com >= 0 {
+                CoUninitialize();
+            }
+            match (made, error) {
+                (true, _) => RestorePoint::Made,
+                (false, SERVICE_DISABLED) => RestorePoint::Off,
+                (false, e) => RestorePoint::Failed(e),
+            }
+        };
+        let _ = tx.send(result);
+    });
+    rx.recv_timeout(limit)
+        .unwrap_or(RestorePoint::Failed(TIMED_OUT))
+}
+
 /// The local wall-clock time, for the log's file name and its lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalTime {
@@ -348,6 +491,48 @@ pub fn local_time() -> LocalTime {
         minute: u32::from(t.wMinute),
         second: u32::from(t.wSecond),
     }
+}
+
+/// A moment (Unix seconds) as the clock on the wall showed it, summer time included.
+pub fn local_from_epoch(seconds: i64) -> Option<LocalTime> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    const FROM_1601_TO_1970: i64 = 11_644_473_600;
+    let ticks = u64::try_from((seconds + FROM_1601_TO_1970).checked_mul(10_000_000)?).ok()?;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let (utc, t) = unsafe {
+        let mut utc: SYSTEMTIME = std::mem::zeroed();
+        let mut local: SYSTEMTIME = std::mem::zeroed();
+        if FileTimeToSystemTime(&file, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0
+        {
+            return None;
+        }
+        (utc, local)
+    };
+    debug_assert!(utc.wYear >= 1601);
+    Some(LocalTime {
+        year: i32::from(t.wYear),
+        month: u32::from(t.wMonth),
+        day: u32::from(t.wDay),
+        hour: u32::from(t.wHour),
+        minute: u32::from(t.wMinute),
+        second: u32::from(t.wSecond),
+    })
+}
+
+/// Shows a file in its folder, in the person's own file manager.
+pub fn show_in_folder(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return;
+    };
+    let _ = std::process::Command::new(Path::new(&root).join("explorer.exe"))
+        .raw_arg(format!("/select,\"{}\"", path.display()))
+        .spawn();
 }
 
 /// The current UTC time as Windows writes event times (`2026-11-05T10:00:00.123Z`), for event log queries.
@@ -501,6 +686,56 @@ pub fn reset_cancel() {
     CANCELLED.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Held by whoever is testing cores or changing their values, across all processes of this machine. Nothing waits for it: whoever
+/// does not get it says so and does nothing.
+pub struct RunLock(HANDLE);
+
+impl RunLock {
+    pub fn acquire() -> Option<RunLock> {
+        RunLock::named("PboStudio_Run")
+    }
+
+    /// Whether somebody holds it at this moment: this process or another one. Asking does not take it.
+    pub fn is_taken() -> bool {
+        RunLock::is_named_taken("PboStudio_Run")
+    }
+
+    fn is_named_taken(name: &str) -> bool {
+        use windows_sys::Win32::System::Threading::OpenMutexW;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let name = wide(OsStr::new(&format!(r"Global\{name}")));
+        let handle = unsafe { OpenMutexW(SYNCHRONIZE, 0, name.as_ptr()) };
+        if handle.is_null() {
+            return false;
+        }
+        unsafe { CloseHandle(handle) };
+        true
+    }
+
+    /// The same for something else there may be only one of.
+    pub fn named(name: &str) -> Option<RunLock> {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let name = wide(OsStr::new(&format!(r"Global\{name}")));
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        if handle.is_null() {
+            return None;
+        }
+        if existed {
+            unsafe { CloseHandle(handle) };
+            return None;
+        }
+        Some(RunLock(handle))
+    }
+}
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
 /// Detaches from the console when this program owns it alone (it was started by a double click), so the window
 /// does not come with a black box. From a terminal the console is shared and stays.
 /// What a sound says.
@@ -545,6 +780,21 @@ pub fn short_path(path: &Path) -> Option<String> {
         return None;
     }
     Some(String::from_utf16_lossy(&buffer[..n]))
+}
+
+/// A plain Windows message box with an error sign, for the one case where there is no window to say it in.
+pub fn error_box(title: &str, text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let title = wide(OsStr::new(title));
+    let text = wide(OsStr::new(text));
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
 }
 
 pub fn hide_own_console() {
@@ -792,6 +1042,16 @@ mod cpu_set_tests {
         bytes.extend(entry(0, 1, 9)); // another group is not ours
         assert_eq!(scheduling_classes_from(&bytes), vec![6, 6, 1, 1]);
         assert!(scheduling_classes_from(&[]).is_empty());
+    }
+
+    #[test]
+    fn only_one_at_a_time_holds_the_run_lock() {
+        let Some(first) = RunLock::acquire() else {
+            return; // A real run is going on on this machine.
+        };
+        assert!(RunLock::acquire().is_none());
+        drop(first);
+        assert!(RunLock::acquire().is_some());
     }
 
     #[test]

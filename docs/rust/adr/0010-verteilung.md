@@ -1,6 +1,6 @@
 # ADR-0010: Verteilung — eine kleine EXE, geprüfte Module
 
-- **Status:** Vorgeschlagen
+- **Status:** Teilweise umgesetzt: Update nur als Anzeige, Aufgabe ohne eigene Beschreibung. Geändert 2026-12-16 mit Zustimmung des Eigentümers; die frühere Fassung steht in der Git-Historie
 - **Datum:** 2026-11-04
 
 ## Kontext
@@ -23,16 +23,17 @@ Als Anforderung bleibt: ein Klick, mit Prüfsumme.
 3. **Der PawnIO-Installer und die Module haben feste Prüfsummen** und werden vor dem Start geprüft, auch die gebündelte Kopie.
 4. **Aktualisierung:** eine Prüfung gegen die Release-Seite mit Anzeige und Prüfsumme und einem Klick zum Übernehmen; kein
    stilles Ersetzen eines Programms, das Administratorrechte hat.
-5. **Offline-Paket** bleibt als ZIP: Programm, Treiber-Installer, beide Engines. Die Weitergabebedingungen der Engines werden
-   vor der Rust-Fassung geprüft und dokumentiert.
+5. **Die Anmeldeaufgabe startet die EXE mit vollen Rechten.** Wer die Datei ersetzen kann, bekommt diese Rechte bei der nächsten
+   Anmeldung. Ihre Beschreibung sagt, was sie startet, und beim Anlegen warnt das Programm, wenn der Ordner für normale Programme
+   beschreibbar ist. *Stand: Warnung und Pfad zeigt das Programm. Die Beschreibung in der Aufgabe selbst fehlt: sie geht nur über eine
+   XML-Datei, und den heutigen Weg hat ein echter Neustart bewiesen.*
 6. **Keine Code-Signatur** (Entscheidung des Eigentümers). Die Folge wird in Kauf genommen: Ein Programm mit Treiber und
    Administratorrechten fällt bei SmartScreen und Virenscannern weiter auf (ein vergleichbares kleines, unsigniertes Programm des
    Eigentümers: 2 von 69 Engines; bei PboStudio ist das Profil auffälliger). Dagegen: Prüfsummen im Release, Einreichung der Datei bei
    Microsoft und den Anbietern, die anschlagen, ein Abschnitt „Sicherheit" in der README und eine Zeile in den Release-Notes,
    wie man die Prüfsumme prüft.
-7. **Autostart-Aufgabe** zeigt in ihrer Beschreibung, dass sie die EXE mit höchsten Rechten startet: Wer die Datei ersetzen
-   kann, hat beim nächsten Anmelden Administratorrechte. Der Installationsort wird geprüft und gewarnt, wenn er für normale
-   Nutzer beschreibbar ist.
+7. **Ohne Netz:** `pbo setup NAME --from ARCHIV` nimmt ein selbst geholtes Archiv, mit derselben Prüfsumme. Ein Paket mit den
+   Testprogrammen gibt es nicht: ihre Weitergabe müsste geklärt und bei jeder neuen Fassung gepflegt werden.
 
 ## Alternativen
 

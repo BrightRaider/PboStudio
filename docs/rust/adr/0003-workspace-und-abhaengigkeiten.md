@@ -1,6 +1,6 @@
 # ADR-0003: Workspace und Abhängigkeitsregel
 
-- **Status:** Vorgeschlagen
+- **Status:** Umgesetzt. Geändert 2026-12-16 mit Zustimmung des Eigentümers; die frühere Fassung steht in der Git-Historie
 - **Datum:** 2026-11-04
 
 ## Kontext
@@ -14,25 +14,20 @@ Start, der abgebrochen wurde, wurde als Lauf verbucht, weil das nur im Fenster s
 Ein Cargo-Workspace mit einer **Abhängigkeitsregel**: Pfeile zeigen nur nach unten.
 
 ```
-pbo-ui        ─┐
-pbo-cli       ─┴─►  pbo-app   (Anwendungsfälle, Zustandsmaschine, Befehle rein / Zustand raus)
-                      │
-        ┌─────────────┼─────────────┬───────────────┐
-        ▼             ▼             ▼               ▼
-   pbo-engines    pbo-smu       pbo-os         pbo-store
-   (Prime95,      (CO, PM-      (Prozess, Job, (Dateien,
-    y-cruncher)    Tabellen)     WHEA, CPUID)   Migration)
-        └─────────────┴──────┬──────┴───────────────┘
-                             ▼
-                         pbo-core   (rein: kein Betriebssystem, keine Dateien, keine Zeit, kein Zufall)
+pbo   (das Programm: Fenster, Befehlszeile, Helfer, Testprogramme, Dateien)
+ ├─► pbo-ui    (Aussehen: Farben, Bausteine; kennt weder Prozessor noch Plan)
+ ├─► pbo-app   (Plan, Texte, flache Nachrichten)  ──►  pbo-core
+ ├─► pbo-smu   (Prozessor über den Treiber)       ──►  pbo-core, pbo-os
+ ├─► pbo-os    (Windows: Prozesse, Job, Pipe)
+ └─► pbo-core  (rein: kein Betriebssystem, keine Dateien, keine Uhr, kein Zufall)
 ```
 
-- **`pbo-core`** hat keine Abhängigkeit außer der Standardbibliothek. Zeit und Zufall kommen als Parameter. Alles dort
-  ist ohne Hardware testbar und wird von den Testvektoren geprüft.
-- **Hardware und Betriebssystem stehen hinter Merkmalen (Traits)** im Kern: `Smu`, `Engine`, `Clock`, `EventSource`. Tests
-  setzen Attrappen ein, so wie die C#-Tests es mit `FakeEngine` tun.
-- **Die Oberfläche kennt nur `pbo-app`.** Sie sendet Befehle (`Start`, `Stop`, `SetLimit`) und zeigt Zustand. Sie trifft
-  keine Entscheidungen.
+1. **`pbo-core` hat keine Abhängigkeit** außer der Standardbibliothek. Zeit und Zufall kommen als Parameter.
+2. **Was entscheidet, gehört in `pbo-core`.** Fenster, Befehlszeile und Helfer rufen es auf und entscheiden nichts selbst.
+3. **`pbo-app` hängt nur von `pbo-core` ab** und enthält nichts, was aus GPL-Quellen abgeleitet ist ([ADR-0014](0014-einbettbar.md)).
+4. **Ein Trait nur, wo es zwei Seiten gibt**, zum Beispiel `search::Rig` (Prozessor und Simulation). Keine auf Vorrat.
+5. **Ein neues Crate nur bei einer echten Grenze**, die der Compiler bewachen soll. Testprogramme, Dateien und Befehlszeile
+   bleiben Module von `pbo`.
 
 ## Alternativen
 
@@ -42,13 +37,8 @@ pbo-cli       ─┴─►  pbo-app   (Anwendungsfälle, Zustandsmaschine, Befeh
 ## Folgen
 
 - Der Compiler setzt durch, was in C# Disziplin war: kein Betriebssystemaufruf im Kern.
-- Mehr Dateien am Anfang; dafür ist die Oberfläche austauschbar ([ADR-0009](0009-oberflaeche.md)).
-- **Korrektur zur Zeichnung:** `pbo-app` hängt nur von `pbo-core` und dessen Merkmalen ab. Die vier unteren Crates
-  (`pbo-engines`, `pbo-smu`, `pbo-os`, `pbo-store`) werden **in den Programmen angesteckt**, nicht in `pbo-app`. Dadurch kann
-  ein anderes Programm dieselbe Anwendungsschicht mit anderen Anschlüssen benutzen.
-- Für die Einbettung in ein Gastgeberprogramm bindet dessen Modul (DLL, im privaten Projekt) `pbo-app` als Bibliothek ein, mit
-  einem Client für den Helfer. `pbo-core` und `pbo-app` enthalten keine GPL-abgeleiteten Teile. **Das Programm `pbo` braucht
-  keinen Gast** und funktioniert eigenständig: [ADR-0014](0014-einbettbar.md).
+- Was in `pbo` liegt und Hardware braucht, ist schwer zu testen. Deshalb wandert Logik von dort in den Kern, sobald sie mehr als
+  eine Verzweigung hat.
 
 ## Prüfung
 

@@ -36,6 +36,10 @@ impl RyzenSmu {
             input[i + 1] = i64::from(*a);
         }
         let out = self.module.execute("ioctl_send_smu_command", &input, 6)?;
+        // No words at all is no answer. Taken as zeros it would say that a core holds 0.
+        if out.is_empty() {
+            return Err(Error::CallFailed(-1));
+        }
         let mut answer = [0u32; 6];
         for (i, word) in out.iter().take(6).enumerate() {
             answer[i] = *word as u32;

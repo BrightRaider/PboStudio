@@ -29,7 +29,7 @@ fn section(report: &mut String, title: &str, body: &str) {
 }
 
 /// The last `lines` lines of the newest daily log, without the readings (they are every few seconds and drown the rest).
-fn log_tail(logs: &Path, lines: usize) -> String {
+pub(crate) fn log_tail(logs: &Path, lines: usize) -> String {
     let mut files: Vec<_> = std::fs::read_dir(logs)
         .into_iter()
         .flatten()

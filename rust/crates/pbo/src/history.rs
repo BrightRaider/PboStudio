@@ -134,6 +134,14 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
     }
+    for line in lines(days) {
+        println!("{line}");
+    }
+    0
+}
+
+/// What Windows has logged in the last `days` days, as lines to read.
+pub fn lines(days: i64) -> Vec<String> {
     let cutoff = whea::iso_from_epoch(crate::store::now_unix() - days * 86_400);
     let names = Names::measure();
     // The fatal ones are asked for directly: a long run of corrected ones cannot crowd one out.
@@ -154,10 +162,7 @@ pub fn run(args: &[String]) -> i32 {
         cleared: cleared.as_deref(),
         days,
     };
-    for line in report(&found, &|e| names.core_of(e), &|e| names.describe(e)) {
-        println!("{line}");
-    }
-    0
+    report(&found, &|e| names.core_of(e), &|e| names.describe(e))
 }
 
 #[cfg(test)]

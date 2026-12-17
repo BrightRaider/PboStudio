@@ -21,18 +21,18 @@
 
     { "name": "eight cores at -10, fast", "function": "estimate",
       "input": { "intensity": "fast", "cores": [0, 1, 2, 3, 4, 5, 6, 7], "margins": { "0": -10, "1": -10, "2": -10, "3": -10, "4": -10, "5": -10, "6": -10, "7": -10 }, "knowledge": {}, "chipLimit": -30, "guardband": 3, "fromPhase": 1 },
-      "expected": { "total": 320, "perPhase": [[1, 32], [2, 192], [3, 96]] } },
+      "expected": { "total": 344, "perPhase": [[1, 32], [2, 192], [3, 120]] } },
     { "name": "eight cores at -10, normal", "function": "estimate",
       "input": { "intensity": "normal", "cores": [0, 1, 2, 3, 4, 5, 6, 7], "margins": { "0": -10, "1": -10, "2": -10, "3": -10, "4": -10, "5": -10, "6": -10, "7": -10 }, "knowledge": {}, "chipLimit": -30, "guardband": 3, "fromPhase": 1 },
-      "expected": { "total": 560, "perPhase": [[1, 48], [2, 320], [3, 192]] } },
+      "expected": { "total": 608, "perPhase": [[1, 48], [2, 320], [3, 240]] } },
     { "name": "eight cores at -10, thorough", "function": "estimate",
       "input": { "intensity": "thorough", "cores": [0, 1, 2, 3, 4, 5, 6, 7], "margins": { "0": -10, "1": -10, "2": -10, "3": -10, "4": -10, "5": -10, "6": -10, "7": -10 }, "knowledge": {}, "chipLimit": -30, "guardband": 3, "fromPhase": 1 },
-      "expected": { "total": 1424, "perPhase": [[1, 96], [2, 1008], [3, 320]] } },
+      "expected": { "total": 1504, "perPhase": [[1, 96], [2, 1008], [3, 400]] } },
     { "name": "from the second phase on, the first is not counted", "function": "estimate",
       "input": { "intensity": "normal", "cores": [0, 1], "margins": { "0": -10, "1": -10 }, "knowledge": {}, "chipLimit": -30, "guardband": 3, "fromPhase": 2 },
-      "expected": { "total": 128, "perPhase": [[2, 80], [3, 48]] } },
+      "expected": { "total": 140, "perPhase": [[2, 80], [3, 60]] } },
     { "name": "a core held below its failure is searched back up, fast", "function": "estimate",
       "input": { "intensity": "fast", "cores": [0], "margins": { "0": -28 }, "knowledge": { "0": { "bestPassed": null, "worstFailed": -27 } }, "chipLimit": -30, "guardband": 0, "fromPhase": 2 },
-      "expected": { "total": 45, "perPhase": [[2, 33], [3, 12]] } }
+      "expected": { "total": 48, "perPhase": [[2, 33], [3, 15]] } }
   ]
 }

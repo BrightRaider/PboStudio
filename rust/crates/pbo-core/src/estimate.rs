@@ -128,15 +128,18 @@ fn phase_minutes(
         let held = margins.get(core).copied().unwrap_or(0);
         let k = knowledge.get(core).copied();
         let floor = k.map_or(chip_limit, |k| k.floor_for(chip_limit));
-        let target = tuner::apply_guardband(floor, headroom.of(*core));
-        // A core that holds a value it is known to fail at is searched too: it is taken back up.
-        let known_bad = k.is_some_and(|k| k.is_known_bad(held));
-        if held <= target && !known_bad {
+        if !crate::campaign::is_open(
+            held,
+            k.as_ref(),
+            chip_limit,
+            headroom.of(*core),
+            tuner::step_size(mode),
+        ) {
             continue;
         }
         // A core with a value on record that held cannot be walked back up from scratch: the search returns to that
         // value and locks there. Most cores a campaign is resumed on are in exactly that state.
-        let can_climb = k.is_none_or(|k| k.best_passed.is_none());
+        let can_climb = k.is_none_or(|k| k.undervolt_passed().is_none());
         // The search does not begin at 0 for a core that holds nothing yet: it begins at the start the family suggests.
         let from = if held >= 0 && can_climb {
             start.min(0)

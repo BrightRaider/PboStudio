@@ -90,6 +90,10 @@ pub fn profiles(intensity: Intensity) -> BTreeMap<String, PhaseProfile> {
     for phase in 1..=TOTAL_PHASES {
         if let Some(p) = map.get_mut(estimate::profile_for_phase(phase).name()) {
             p.minutes_per_core = intensity.minutes(phase);
+            // The proof runs the loads of `proof`, not those of the list it is named after.
+            if phase == TOTAL_PHASES {
+                p.legs = crate::proof::LOADS;
+            }
             // One pass over the cores: the search itself is what repeats.
             p.iterations = 1;
         }

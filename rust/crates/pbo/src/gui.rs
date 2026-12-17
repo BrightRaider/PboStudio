@@ -10,6 +10,7 @@ use eframe::egui;
 use pbo_app::plan::{Engine, Plan, Search};
 use pbo_app::text::{self, Key, Lang};
 use pbo_core::auto::Intensity;
+use pbo_core::campaign;
 use pbo_core::knowledge::Knowledge;
 use pbo_core::runstate::{self, Command, Controls, HaltReason, State};
 use pbo_os as os;
@@ -22,13 +23,19 @@ use crate::session::Event;
 use crate::store::Store;
 use crate::stress;
 
+mod agent;
 mod bar;
 mod cores;
+mod extras;
 mod header;
 mod layout;
 mod pages;
 mod panel;
 mod preview;
+pub use agent::AGENT_PIPE;
+#[cfg(test)]
+pub use agent::SWITCH_OFF;
+use extras::{machine_info, AtTheEnd};
 pub use preview::preview;
 use preview::Shot;
 
@@ -70,8 +77,8 @@ struct App {
     pending_continue: Option<Vec<String>>,
     /// When the countdown before that ends; the person can stop it until then.
     continue_deadline: Option<Instant>,
-    /// An Auto that carries on by itself (after a crash): where the campaign stands, so the window takes each next step.
-    carry: Option<Carry>,
+    /// The Auto that is going on: where the campaign stands, so the window takes each next step.
+    carry: Option<campaign::Auto>,
     /// How thorough Auto is: remembered with the plan.
     intensity: Intensity,
     /// The steps of the search Auto makes, when the person chose their own; none: those of the intensity.
@@ -95,6 +102,48 @@ struct App {
     info: Option<MachineInfo>,
     machine_error: Option<String>,
     engine_found: bool,
+    ycruncher_found: bool,
+    /// How the last Auto ended, for the result page; none while one runs, or when the last run was not Auto.
+    auto_end: Option<AutoEnd>,
+    /// The door an agent comes to; none without rights, or when another window has it.
+    agent: Option<agent::Service>,
+    /// The switch: whether the agent may change things. Only a click in this window turns it.
+    agent_allowed: bool,
+    /// When the agent last changed something.
+    agent_acted: Option<Instant>,
+    /// The cores that were tested at the temperature limit in the run that is on the screen, and the clock each lost (MHz).
+    throttled: BTreeMap<usize, Option<u32>>,
+    /// The run on the screen was started by the agent.
+    run_by_agent: bool,
+    /// The theme was changed from outside the drawing and has to be applied.
+    theme_changed: bool,
+    /// What happens when Auto has proven the values: remembered.
+    at_the_end: AtTheEnd,
+    /// The rounds of the proof the values on the cores have passed.
+    rounds: u32,
+    /// The last result that was proven, from this run or an earlier one.
+    kept: Option<crate::around::Result>,
+    /// The computer is about to go off, and it can still be stopped.
+    going_off: bool,
+    /// The person's own address for a message at the end; empty for none.
+    webhook: String,
+    /// A restore point of Windows before values are changed.
+    restore_point: bool,
+    /// A crash from daily use the person has not dealt with yet, and the search for one.
+    crash: Option<crate::daily::Crash>,
+    crash_search: Option<Receiver<Option<crate::daily::Crash>>>,
+    /// What was last kept of the values, for judging a later crash.
+    values_kept: Vec<i32>,
+    /// The memory and the BIOS, as the firmware describes them.
+    platform: crate::platform::Platform,
+    /// When the processor was last tried, while the window has none.
+    last_try: Instant,
+    /// A preview of the first start: the driver is not there.
+    preview_no_driver: bool,
+    /// The list for the BIOS shows the last proven result instead of what the cores hold.
+    bios_earlier: bool,
+    /// What every core held when the run (for Auto: its first step) began; none when no run or result is on the screen.
+    run_from: Option<Vec<i32>>,
     held: Vec<i32>,
     knowledge: Knowledge,
     state: State,
@@ -109,6 +158,13 @@ struct App {
     test_began: Instant,
     test_seconds: u64,
     current: Option<(usize, i32)>,
+    /// The longest the run can still take (for Auto: all its steps), in seconds, and when that was worked out.
+    run_left: Option<(Instant, f64)>,
+    /// How many tests the run has (0: not known, as in a search), and how many have begun.
+    run_tests: u32,
+    run_tests_begun: u32,
+    /// Another PboStudio is at work on the processor: what the cores hold now is its test values.
+    elsewhere: bool,
     /// How many cores the run that is going on tests, and those it has begun so far: "core 2 of 3".
     run_cores: usize,
     run_seen: Vec<usize>,
@@ -127,6 +183,8 @@ struct App {
     edit: std::collections::BTreeMap<usize, i32>,
     /// Whether the logon task is installed; asked at start and after a change, not every frame.
     logon_task: bool,
+    /// Values are kept that the logon task sets.
+    logon_profile: bool,
     /// The logon task carries Auto on after a crash.
     logon_continue: bool,
     store: Store,
@@ -138,6 +196,8 @@ struct App {
     drawer: Option<u8>,
     show_bios: bool,
     show_setup: bool,
+    /// Which page of that window is open: 0 the programs, 1 the settings.
+    setup_page: usize,
     profile_pick: usize,
     /// What the cores held when the window opened: after a restart these are the BIOS values.
     start_values: Vec<i32>,
@@ -166,17 +226,7 @@ impl App {
         } else {
             (None, None)
         };
-        let info = machine.as_ref().map(|m| MachineInfo {
-            brand: m.brand.clone(),
-            family_name: m.family.name.to_string(),
-            verified: m.family.verified,
-            cores: m.cores,
-            deepest: m.allowed_range().0,
-            shallowest: m.allowed_range().1,
-            suggested_start: pbo_core::families::suggested_start(&m.family, m.x3d),
-            best: ranked(m, pbo_core::quality::Rank::GoldStar),
-            second: ranked(m, pbo_core::quality::Rank::SilverStar),
-        });
+        let info = machine.as_ref().map(machine_info);
         // Without rights, a helper that is already running (started earlier, or by a run that outlived its window) is
         // picked up; nothing is started without the person asking.
         let link = if elevated {
@@ -217,6 +267,32 @@ impl App {
             info,
             machine_error,
             engine_found: stress::find_prime95().is_some(),
+            ycruncher_found: crate::setup::ycruncher_present(),
+            auto_end: None,
+            agent: if elevated {
+                agent::open(&cc.egui_ctx)
+            } else {
+                None
+            },
+            agent_allowed: false,
+            agent_acted: None,
+            throttled: BTreeMap::new(),
+            run_by_agent: false,
+            theme_changed: false,
+            at_the_end: AtTheEnd::Nothing,
+            rounds: 0,
+            kept: None,
+            going_off: false,
+            webhook: String::new(),
+            restore_point: true,
+            crash: None,
+            crash_search: None,
+            values_kept: Vec::new(),
+            platform: crate::platform::read(),
+            last_try: Instant::now(),
+            preview_no_driver: false,
+            bios_earlier: false,
+            run_from: None,
             held: Vec::new(),
             knowledge,
             state: State::Ready,
@@ -231,6 +307,10 @@ impl App {
             test_began: Instant::now(),
             test_seconds: 0,
             current: None,
+            run_left: None,
+            run_tests: 0,
+            run_tests_begun: 0,
+            elsewhere: false,
             run_cores: 0,
             run_seen: Vec::new(),
             toast: None,
@@ -242,6 +322,7 @@ impl App {
             interrupted: false,
             edit: std::collections::BTreeMap::new(),
             logon_task: false,
+            logon_profile: false,
             logon_continue: false,
             store,
             shot: None,
@@ -250,6 +331,7 @@ impl App {
             drawer: None,
             show_bios: false,
             show_setup: false,
+            setup_page: 0,
             profile_pick: 0,
             start_values: Vec::new(),
             log_tail: Vec::new(),
@@ -275,18 +357,31 @@ impl App {
         app.auto_step = saved
             .auto_step
             .filter(|n| (1..=pbo_core::tuner::MAX_STEP as u32).contains(n));
+        app.at_the_end = match (saved.keep_proving, saved.shut_down_after) {
+            (Some(true), _) => AtTheEnd::KeepProving,
+            (_, Some(true)) => AtTheEnd::ShutDown,
+            _ => AtTheEnd::Nothing,
+        };
+        app.restore_point = saved.restore_point != Some(false);
+        app.webhook = saved.webhook.unwrap_or_default();
         app.window_saved = app.window_state();
         app.interrupted = app.store.read_run_state().is_some();
+        app.logon_profile = app.store.load_saved_profile().is_some();
         app.logon_task = crate::ready::logon_task_installed();
         app.logon_continue = crate::ready::logon_task_continues();
         let bios = os::bios_version().unwrap_or_default();
-        if let Some((old, new)) = app.store.set_aside_if_bios_changed(&bios) {
+        if let Some((old, new)) = app.store.set_aside_if_changed(&bios, &os::brand_string()) {
             let text = text::tr(app.lang, Key::BiosChangedSetAside)
                 .replace("{old}", &old)
                 .replace("{new}", &new);
             app.say_toast(&text);
         }
         app.refresh();
+        app.kept = app
+            .info
+            .as_ref()
+            .and_then(|i| crate::around::kept(&app.store, &i.brand, i.cores, i.deepest));
+        app.look_for_a_crash();
         if CONTINUE_RUN.load(std::sync::atomic::Ordering::SeqCst) {
             let notice = CONTINUE_NOTICE.lock().ok().and_then(|mut n| n.take());
             if let Some(message) = notice {
@@ -332,6 +427,8 @@ impl App {
 
     fn refresh(&mut self) {
         self.last_refresh = Instant::now();
+        // A run of this window's own has its worker; whoever else holds the lock is another program.
+        self.elsewhere = self.worker.is_none() && !self.is_preview() && os::RunLock::is_taken();
         if let Some(link) = self.link.clone() {
             match link.status() {
                 Ok(r) => self.apply_remote(&r),
@@ -349,20 +446,44 @@ impl App {
                 self.last_sample = s;
             }
         } else if let Some(m) = &self.machine {
-            self.held = m.read_margins().unwrap_or_default();
+            self.held = crate::parking::shown(m.read_margins().unwrap_or_default());
             let s = m.sample();
             push(&mut self.temp, s.temperature);
             push(&mut self.ppt, s.ppt_watts);
             push(&mut self.vcore, s.core_volts.map(|v| v as f32));
             self.last_sample = s;
         }
-        if self.start_values.is_empty() && !self.held.is_empty() {
+        if self.start_values.is_empty() && !self.held.is_empty() && !self.elsewhere {
             self.start_values = self.held.clone();
         }
         if self.drawer == Some(1) {
             self.refresh_log_tail();
         }
         self.knowledge = self.store.load_knowledge().0;
+        self.keep_values();
+    }
+
+    /// What the cores hold and what is known about them, read again in the middle of a run: the rows show the value under
+    /// test, and a core that is done shows what it was locked at.
+    fn refresh_values(&mut self) {
+        if let Some(link) = &self.link {
+            if let Ok(r) = link.status() {
+                self.held = r.margins;
+            }
+        } else if let Some(held) = self.machine.as_ref().and_then(|m| m.read_margins().ok()) {
+            self.held = crate::parking::shown(held);
+        }
+        self.knowledge = self.store.load_knowledge().0;
+    }
+
+    /// The result has been seen: back to the start.
+    fn dismiss_result(&mut self) {
+        self.command(Command::Dismiss);
+        self.run_from = None;
+        self.run_by_agent = false;
+        self.throttled.clear();
+        self.auto_end = None;
+        self.rounds = 0;
     }
 
     fn command(&mut self, c: Command) {
@@ -407,7 +528,19 @@ impl App {
         if self.shot.as_ref().is_some_and(|s| !s.is_live_run()) {
             return;
         }
+        // Asked anew: it may have begun since the last look.
+        if !self.is_preview() && os::RunLock::is_taken() {
+            self.elsewhere = true;
+            self.next_phase = 0;
+            self.say_toast(self.t(Key::ElsewhereTitle));
+            return;
+        }
         self.run_phase = std::mem::take(&mut self.next_phase);
+        self.auto_end = None;
+        // A run that is no step of Auto says nothing about the proof.
+        if self.run_phase == 0 {
+            self.rounds = 0;
+        }
         let o = Options::from_plan(&plan);
         let tune = plan.search != Search::Off;
         self.run_cores = if plan.cores.is_empty() {
@@ -416,6 +549,20 @@ impl App {
             plan.cores.len()
         };
         self.run_seen.clear();
+        self.run_tests_begun = 0;
+        self.run_tests = self.tests_of(&plan);
+        // The rest of Auto where this is a step of it; otherwise the plan alone.
+        let left = match self.campaign_view() {
+            Some(view) if self.run_phase > 0 => view.estimate.total_minutes * 60.0,
+            _ => self.longest_seconds(&plan),
+        };
+        self.run_left = Some((Instant::now(), left));
+        // The run is shown on the first page, wherever it was started.
+        self.tab = 0;
+        // Auto takes its steps one after the other: the first of them is where it began.
+        if self.run_from.is_none() {
+            self.run_from = Some(self.held.clone());
+        }
         self.command(Command::Start);
         if self.state != State::Preparing {
             return;
@@ -439,26 +586,34 @@ impl App {
         }
         self.worker = Some(Worker { rx });
         // The worker opens its own handles to the driver; the window keeps its own for reading.
-        std::thread::spawn(move || {
-            let code = if tune {
-                commands::tune_with(&o, Some(tx.clone()))
-            } else {
-                commands::run_with(&o, Some(tx.clone()))
-            };
-            let _ = tx.send(Event::Finished(code));
-        });
+        std::thread::spawn(move || commands::work(&o, tune, tx));
     }
 
     fn poll_worker(&mut self) {
         let mut events = Vec::new();
         if let Some(w) = &self.worker {
-            while let Ok(e) = w.rx.try_recv() {
-                events.push(e);
+            loop {
+                match w.rx.try_recv() {
+                    Ok(e) => events.push(e),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        // Whoever did the run is gone without a word: it is over, and not well.
+                        if !events.iter().any(|e| matches!(e, Event::Finished(_))) {
+                            events.push(Event::Finished(1));
+                        }
+                        break;
+                    }
+                }
             }
         }
         for e in events {
             match e {
-                Event::Line(l) => self.log.push(l),
+                Event::Line(l) => {
+                    if let Some((core, lost)) = pbo_core::throttle::read_line(&l) {
+                        self.throttled.insert(core, lost);
+                    }
+                    self.log.push(l)
+                }
                 Event::Sample(sample) => {
                     push(&mut self.temp, sample.temperature);
                     push(&mut self.ppt, sample.ppt_watts);
@@ -471,11 +626,13 @@ impl App {
                     seconds,
                 } => {
                     self.current = Some((core, margin));
+                    self.refresh_values();
                     if !self.run_seen.contains(&core) {
                         self.run_seen.push(core);
                     }
                     self.test_began = Instant::now();
                     self.test_seconds = seconds;
+                    self.run_tests_begun += 1;
                     if self.began {
                         self.command(Command::Advance {
                             phase: self.run_phase,
@@ -494,14 +651,19 @@ impl App {
                     self.attention = Some(code != 0);
                     match &self.state {
                         State::Stopping => self.command(Command::Done),
-                        State::Running { .. } => {
-                            let _ = code;
+                        // Stopped from outside the window (Ctrl+C in the console it was started from): stopped is stopped, and
+                        // Auto does not take its next step.
+                        State::Running { .. } if self.link.is_none() && os::cancelled() => {
+                            self.carry = None;
+                            self.command(Command::Stop);
                             self.command(Command::Done)
                         }
+                        State::Running { .. } => self.command(Command::Done),
                         State::Preparing => self.command(Command::Abort(HaltReason::Inconclusive)),
                         _ => {}
                     }
                     self.current = None;
+                    self.interrupted = self.store.read_run_state().is_some();
                     self.refresh();
                 }
             }
@@ -539,8 +701,10 @@ impl App {
         if self.state != State::Preparing {
             return;
         }
-        // Whose run it is, and so which phase of the campaign, is not known.
+        // Whose run it is, and so which phase of the campaign and how long it takes, is not known.
         self.run_phase = 0;
+        self.run_left = None;
+        self.run_tests = 0;
         self.began = false;
         let (tx, rx) = mpsc::channel();
         self.quit.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -573,11 +737,7 @@ impl App {
         crate::autorun::note_continuation(&self.store);
         self.apply_auto_args(&args);
         self.say_toast(text::tr(self.lang, Key::AutoContinuing));
-        self.launch_carried(Carry {
-            state: pbo_core::campaign::State::default(),
-            launched: None,
-            starts: 0,
-        });
+        self.begin_auto();
     }
 
     /// The person stopped the countdown: Auto does not go on, and what says it was running is taken away.
@@ -599,6 +759,33 @@ impl App {
         Some(left.as_secs() + u64::from(left.subsec_nanos() > 0))
     }
 
+    /// How many tests a plan has; 0 for a search, which has as many as it takes.
+    fn tests_of(&self, plan: &Plan) -> u32 {
+        if plan.search != Search::Off || plan.order == pbo_core::order::CoreOrder::Pairs {
+            return 0;
+        }
+        let cores = plan.cores_or_all(self.info.as_ref().map_or(0, |i| i.cores));
+        cores.len() as u32 * plan.rounds.max(1) * (1 + plan.then.len() as u32)
+    }
+
+    /// The longest a plan can take, its rests between the cores included.
+    fn longest_seconds(&self, plan: &Plan) -> f64 {
+        let (cores, limit) = self
+            .info
+            .as_ref()
+            .map_or((0, -30), |i| (i.cores, i.deepest));
+        let rests = (plan.cores_or_all(cores).len() as u64 * u64::from(plan.rounds.max(1)))
+            .saturating_sub(1)
+            * u64::from(plan.pause);
+        (plan.worst_case_seconds(cores, &self.held_map(), &self.knowledge, limit) + rests) as f64
+    }
+
+    /// The seconds the run can still take at most.
+    pub(super) fn seconds_left(&self) -> Option<i64> {
+        self.run_left
+            .map(|(since, left)| (left - since.elapsed().as_secs_f64()).max(0.0) as i64)
+    }
+
     /// What each core holds, as the campaign looks at it.
     fn held_map(&self) -> BTreeMap<u32, i32> {
         self.held
@@ -608,21 +795,45 @@ impl App {
             .collect()
     }
 
-    /// Starts the next step of a carried-on Auto and remembers what it is; ends the carrying if no step could start.
-    fn launch_carried(&mut self, mut carry: Carry) {
+    /// Auto from its first step, with the end the person chose.
+    pub(super) fn begin_auto(&mut self) {
+        self.rounds = 0;
+        self.next_step_of(self.new_auto());
+    }
+
+    /// Auto's next step, as `pbo auto` decides it: it is started, or Auto is over and the result page says how it ended.
+    pub(super) fn next_step_of(&mut self, mut auto: campaign::Auto) {
+        use campaign::Verdict;
         let Some(view) = self.campaign_view() else {
             return;
         };
-        carry.launched = Some((view.step.stage, view.step.cores.clone(), self.held_map()));
-        carry.starts += 1;
-        self.start_auto();
-        // A start that did not happen (nothing to set up here, no cores) leaves the window ready: nothing is carried on.
-        if self.state != State::Ready {
-            self.carry = Some(carry);
+        let end = match auto.next(&view.step, &self.held_map()) {
+            Verdict::Run => {
+                if self.state == State::Finished {
+                    self.command(Command::Dismiss);
+                }
+                self.start_auto();
+                // A start that did not happen (no cores) leaves the window ready: there is nothing to go on with.
+                if self.state != State::Ready {
+                    self.carry = Some(auto);
+                }
+                return;
+            }
+            Verdict::NeedsSetup if self.state == State::Ready => {
+                self.show_setup = true;
+                return;
+            }
+            Verdict::Done => AutoEnd::Proven,
+            Verdict::NeedsSetup | Verdict::Stalled => AutoEnd::NotProven,
+        };
+        self.auto_end = Some(end);
+        // Only when something was run: an Auto that has nothing to do must not switch the computer off.
+        if self.state == State::Finished {
+            self.auto_is_over(end == AutoEnd::Proven);
         }
     }
 
-    /// A carried-on Auto whose step has ended: the next step, as `pbo auto` decides it, or the end.
+    /// A step of Auto has ended: the next step, as `pbo auto` decides it, or the end, which stays on the result page.
     fn carry_on_if_ended(&mut self) {
         if self.carry.is_none() || self.is_preview() {
             return;
@@ -636,26 +847,16 @@ impl App {
             }
             State::Finished => {}
         }
-        let Some(mut carry) = self.carry.take() else {
+        let Some(mut auto) = self.carry.take() else {
             return;
         };
-        let clean = self.attention != Some(true);
-        if let Some((stage, cores, before)) = carry.launched.take() {
-            carry.state.ran(stage, &cores, &before);
-        }
-        self.command(Command::Dismiss);
+        auto.ended(self.attention != Some(true));
+        self.rounds = auto.proven_rounds();
         self.refresh();
-        let Some(view) = self.campaign_view() else {
-            return;
-        };
-        let decision =
-            pbo_core::campaign::decide(&carry.state, &view.step, &self.held_map(), clean);
-        if decision.verdict == pbo_core::campaign::Verdict::Run && carry.starts < MAX_CARRIED_STEPS
-        {
-            self.launch_carried(carry);
-        } else {
-            self.say_toast(text::tr(self.lang, Key::AutoCarriedEnd));
+        if self.rounds > 0 {
+            self.keep_proven();
         }
+        self.next_step_of(auto);
     }
 
     /// The arguments `pbo auto` was started with (the marker file) as the window's own settings.
@@ -674,6 +875,11 @@ impl App {
         if let Some(n) = a.start {
             self.plan.start = n;
         }
+        if a.keep_proving {
+            self.at_the_end = AtTheEnd::KeepProving;
+        } else if a.shut_down {
+            self.at_the_end = AtTheEnd::ShutDown;
+        }
         if let Some(cores) = a.cores {
             self.plan.cores = cores;
             self.none_selected = false;
@@ -688,8 +894,10 @@ impl App {
         if let Ok(result) = rx.try_recv() {
             self.setup_busy = None;
             self.engine_found = stress::find_prime95().is_some();
+            self.ycruncher_found = crate::setup::ycruncher_present();
             self.logon_task = crate::ready::logon_task_installed();
             self.logon_continue = crate::ready::logon_task_continues();
+            self.logon_profile = self.store.load_saved_profile().is_some();
             self.setup_problem = result.err();
             let msg = if self.setup_problem.is_none() {
                 self.t(Key::SetupDone)
@@ -726,11 +934,14 @@ impl App {
     /// What `window.json` holds, as one text, to compare.
     fn window_state(&self) -> String {
         format!(
-            "{}|{}|{}|{:?}|{}",
+            "{}|{}|{}|{:?}|{:?}|{}|{}|{}",
             self.dark,
             if self.lang == Lang::De { "de" } else { "en" },
             self.intensity.id(),
             self.auto_step,
+            self.at_the_end,
+            self.restore_point,
+            self.webhook,
             self.plan.to_toml()
         )
     }
@@ -748,6 +959,10 @@ impl App {
                 plan: Some(self.plan.to_toml()),
                 intensity: Some(self.intensity.id().to_string()),
                 auto_step: self.auto_step,
+                keep_proving: Some(self.at_the_end == AtTheEnd::KeepProving),
+                shut_down_after: Some(self.at_the_end == AtTheEnd::ShutDown),
+                restore_point: Some(self.restore_point),
+                webhook: (!self.webhook.trim().is_empty()).then(|| self.webhook.trim().to_string()),
             });
             self.window_saved = state;
         }
@@ -764,6 +979,10 @@ impl eframe::App for App {
             }
         }
         self.poll_worker();
+        self.answer_agent();
+        if std::mem::take(&mut self.theme_changed) {
+            ui::apply(ctx, self.dark);
+        }
         self.continue_if_pending();
         if self.pending_continue.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -781,6 +1000,8 @@ impl eframe::App for App {
         }
         self.poll_setup();
         self.poll_restore();
+        self.poll_crash();
+        self.open_processor_if_possible();
         self.save_window_if_changed();
         self.take_shot(ctx);
         self.meet_helper();
@@ -864,6 +1085,8 @@ struct AutoArgs {
     guardband: Option<i32>,
     start: Option<u32>,
     cores: Option<Vec<usize>>,
+    keep_proving: bool,
+    shut_down: bool,
 }
 
 fn parse_auto_args(args: &[String]) -> AutoArgs {
@@ -878,6 +1101,9 @@ fn parse_auto_args(args: &[String]) -> AutoArgs {
                     .and_then(|v| v.parse::<u32>().ok())
                     .filter(|n| (1..=pbo_core::tuner::MAX_STEP as u32).contains(n));
             }
+            "--fine" => out.step = Some(1),
+            "--keep-proving" => out.keep_proving = true,
+            "--shutdown" => out.shut_down = true,
             "--guardband" => {
                 out.guardband = it
                     .next()
@@ -903,17 +1129,14 @@ fn parse_auto_args(args: &[String]) -> AutoArgs {
     out
 }
 
-/// An Auto that goes on by itself, step after step, like `pbo auto` does in a console: what the campaign has done so far and
-/// what the step that is running was.
-struct Carry {
-    state: pbo_core::campaign::State,
-    /// The stage, the cores and the values before the step that is running; none while none is.
-    launched: Option<(pbo_core::campaign::Stage, Vec<u32>, BTreeMap<u32, i32>)>,
-    starts: u32,
+/// How Auto ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AutoEnd {
+    /// Every core has held under every load.
+    Proven,
+    /// It ended before that.
+    NotProven,
 }
-
-/// The most steps one carried-on Auto takes (the same limit as `pbo auto`).
-const MAX_CARRIED_STEPS: u32 = 12;
 
 /// Set when `pbo resume --continue` opens the window after a crash: it carries Auto on, to the end of the campaign.
 static CONTINUE_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -935,6 +1158,9 @@ pub fn run_continuing(countdown_seconds: u64, notice: Option<String>) -> i32 {
 
 pub fn run() -> i32 {
     os::hide_own_console();
+    // Started from a console, the window ends with it: closing that console would end the process at once and leave the core at the
+    // value under test. With the handler the run is stopped and the value put back first, as for `pbo run`.
+    os::handle_ctrl_c();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PboStudio")
@@ -951,6 +1177,14 @@ pub fn run() -> i32 {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("the window could not be opened: {e}");
+            // The console is hidden by now, so without this a person sees nothing at all, or only the graphics
+            // driver's own message.
+            let lang = if os::ui_language_is_german() {
+                Lang::De
+            } else {
+                Lang::En
+            };
+            os::error_box("PboStudio", &text::window_failed(lang, &e.to_string()));
             1
         }
     }
@@ -967,8 +1201,9 @@ mod auto_args_tests {
     #[test]
     fn the_marker_file_of_a_window_run_is_read_back_whole() {
         let a = parse_auto_args(&lines(
-            "--intensity\nfast\n--step\n3\n--guardband\n3\n--start\n20\n--cores\n0,4,7",
+            "--intensity\nfast\n--step\n3\n--guardband\n3\n--start\n20\n--keep-proving\n--cores\n0,4,7",
         ));
+        assert!(a.keep_proving && !a.shut_down);
         assert_eq!(a.intensity, Some(Intensity::Fast));
         assert_eq!(a.step, Some(3));
         assert_eq!(a.guardband, Some(3));
@@ -981,6 +1216,7 @@ mod auto_args_tests {
         assert_eq!(parse_auto_args(&[]), AutoArgs::default());
         let a = parse_auto_args(&lines("--step\n9\n--intensity\nwild\n--other\n--cores"));
         assert_eq!(a.step, None);
+        assert_eq!(parse_auto_args(&lines("--fine")).step, Some(1));
         assert_eq!(a.intensity, None);
         assert_eq!(a.cores, None);
         // One line with everything on it is not the format: it says nothing.
@@ -995,5 +1231,111 @@ mod auto_args_tests {
         let a = parse_auto_args(&lines("--guardband\n99\n--start\n99"));
         assert_eq!(a.guardband, Some(10));
         assert_eq!(a.start, Some(30));
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    /// The window without hardware, as the previews draw it, but behaving like the real one. Its folder is its own.
+    fn window(tag: &str) -> App {
+        let mut app = App::for_preview(&egui::Context::default(), "result", true, true);
+        app.shot = None;
+        app.store = Store {
+            root: std::env::temp_dir().join(format!("pbo-window-{tag}-{}", std::process::id())),
+        };
+        app
+    }
+
+    #[test]
+    fn a_run_whose_thread_is_gone_is_over_and_not_shown_as_running_for_ever() {
+        let mut app = window("gone");
+        app.state = State::Running { phase: 2, core: 1 };
+        let (tx, rx) = mpsc::channel::<Event>();
+        app.worker = Some(Worker { rx });
+        app.poll_worker();
+        assert!(app.worker.is_some(), "still running");
+        drop(tx);
+        app.poll_worker();
+        assert!(app.worker.is_none());
+        assert_eq!(app.state, State::Finished);
+        assert_eq!(app.attention, Some(true));
+    }
+
+    #[test]
+    fn the_proof_that_went_through_ends_auto_and_says_so_until_it_is_dismissed() {
+        for (clean, end) in [(true, AutoEnd::Proven), (false, AutoEnd::NotProven)] {
+            let mut app = window("proof");
+            let n = app.held.len() as u32;
+            // Every core is where the search locks it: the next step is the proof.
+            app.knowledge = (0..n)
+                .map(|c| {
+                    (
+                        c,
+                        pbo_core::knowledge::CoreKnowledge {
+                            best_passed: Some(-30),
+                            worst_failed: None,
+                        },
+                    )
+                })
+                .collect();
+            app.held = vec![-27; n as usize];
+            let mut auto = campaign::Auto::default();
+            let view = app.campaign_view().unwrap();
+            assert_eq!(view.step.stage, campaign::Stage::Confirm);
+            assert_eq!(
+                auto.next(&view.step, &app.held_map()),
+                campaign::Verdict::Run
+            );
+            auto.ended(clean);
+            app.state = State::Finished;
+            app.next_step_of(auto);
+            assert_eq!(app.auto_end, Some(end));
+            assert_eq!(app.state, State::Finished, "the result stays on the screen");
+        }
+    }
+
+    #[test]
+    fn the_clock_of_a_run_counts_all_its_tests_down() {
+        let app = window("clock");
+        let plan = Plan {
+            cores: vec![1, 2],
+            seconds_per_test: 180,
+            search: Search::Off,
+            rounds: 2,
+            pause: 10,
+            then: vec![pbo_app::plan::Step {
+                engine: Engine::YCruncher,
+                mode: pbo_core::engine::Prime95Mode::Avx2,
+                fft: pbo_core::engine::FftPreset::Smallest,
+                light: false,
+                game: false,
+            }],
+            ..Plan::recommended()
+        };
+        assert_eq!(app.tests_of(&plan), 8);
+        assert_eq!(app.longest_seconds(&plan), 8.0 * 180.0 + 3.0 * 10.0);
+        let mut app = app;
+        app.run_left = Some((Instant::now(), 90.5));
+        assert_eq!(app.seconds_left(), Some(90));
+        app.run_left = Some((Instant::now() - Duration::from_secs(100), 90.0));
+        assert_eq!(app.seconds_left(), Some(0));
+        // A search has as many tests as it takes.
+        assert_eq!(app.tests_of(&Plan::recommended()), 0);
+    }
+
+    #[test]
+    fn auto_asks_for_the_second_test_program_too_before_it_starts() {
+        let mut app = window("engines");
+        assert_ne!(
+            app.campaign_view().unwrap().step.action,
+            campaign::Action::OpenSetup
+        );
+        app.ycruncher_found = false;
+        app.state = State::Ready;
+        app.start_or_go_on_now();
+        assert!(app.show_setup);
+        assert_eq!(app.state, State::Ready, "nothing was started");
     }
 }

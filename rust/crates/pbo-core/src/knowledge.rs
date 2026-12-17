@@ -22,6 +22,17 @@ impl CoreKnowledge {
         }
     }
 
+    /// Whether the edge of this core is known as closely as a search in steps of `step` finds it: it held somewhere and failed
+    /// no more than one step deeper. Such a search has nothing left to find here.
+    pub fn is_bracketed(&self, step: i32) -> bool {
+        matches!((self.best_passed, self.worst_failed), (Some(good), Some(bad)) if good - bad <= step.max(1))
+    }
+
+    /// The deepest value that held, if it was an undervolt at all: having held at 0 says nothing about how deep a core goes.
+    pub fn undervolt_passed(&self) -> Option<i32> {
+        self.best_passed.filter(|best| *best < 0)
+    }
+
     /// Whether `margin` is a value this core has failed at, or anything deeper.
     pub fn is_known_bad(&self, margin: i32) -> bool {
         self.worst_failed.is_some_and(|bad| margin <= bad)

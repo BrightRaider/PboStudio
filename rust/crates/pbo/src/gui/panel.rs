@@ -52,6 +52,10 @@ impl App {
             self.result_view(ui_);
             return;
         }
+        if self.elsewhere {
+            self.elsewhere_view(ui_);
+            return;
+        }
         let dark = self.dark;
         let p = ui::palette(dark);
         let lang = self.lang;
@@ -64,8 +68,12 @@ impl App {
         let room = ui_.available_height();
         // With the fine-tuning open there is more to show: the explanations make way earlier, and the tiles and the steps
         // shrink, so that nothing ever needs a scroll bar.
-        let tight = self.auto_more && room < 560.0;
-        let compact = self.interrupted || self.pending_continue.is_some() || room < 470.0 || tight;
+        let tight = (self.auto_more || self.crash.is_some() || self.interrupted) && room < 560.0;
+        let compact = self.interrupted
+            || self.crash.is_some()
+            || self.pending_continue.is_some()
+            || room < 470.0
+            || tight;
 
         let title = if setup_needed {
             t(Key::CampaignSetup)
@@ -124,6 +132,10 @@ impl App {
             ui_.add_space(4.0);
             self.interrupted_strip(ui_);
             ui_.add_space(6.0);
+        } else if self.crash.is_some() {
+            ui_.add_space(4.0);
+            self.crash_strip(ui_);
+            ui_.add_space(6.0);
         } else if !compact && (setup_needed || view.fresh) {
             paragraph(ui_, body, ui::TEXT_BODY, p.muted);
             ui_.add_space(4.0);
@@ -154,7 +166,7 @@ impl App {
                         ui_,
                         dark,
                         on,
-                        egui::Vec2::new(tile_w, if tight { 44.0 } else { 80.0 }),
+                        egui::Vec2::new(tile_w, if tight { 50.0 } else { 80.0 }),
                         |ui_| {
                             ui_.label(egui::RichText::new(title).strong().color(if on {
                                 p.accent
@@ -198,7 +210,7 @@ impl App {
                             && self
                                 .knowledge
                                 .get(&(*c as u32))
-                                .is_none_or(|k| k.best_passed.is_none())
+                                .is_none_or(|k| k.undervolt_passed().is_none())
                     })
                 });
                 let steps = ["1", "2", "3", "4", "5"];
@@ -251,6 +263,20 @@ impl App {
                 ) {
                     self.set_continue_after_crash(i == 1);
                 }
+                if let Some(i) = Self::choice_row(
+                    ui_,
+                    dark,
+                    t(Key::AtTheEnd),
+                    t(Key::AtTheEndTip),
+                    &[
+                        t(Key::EndNothing),
+                        t(Key::EndKeepProving),
+                        t(Key::EndShutDown),
+                    ],
+                    AtTheEnd::ALL.iter().position(|a| *a == self.at_the_end),
+                ) {
+                    self.at_the_end = AtTheEnd::ALL[i];
+                }
                 ui_.spacing_mut().item_spacing.y = spacing;
             }
             if !compact {
@@ -287,30 +313,49 @@ impl App {
                     (state, t(key), detail)
                 })
                 .collect();
-        w::timeline(
-            ui_,
-            dark,
-            &items,
-            if tight {
-                31.0
-            } else if compact {
-                38.0
-            } else {
-                44.0
-            },
-        );
-        ui_.add_space(2.0);
+        // With the fine-tuning open in the smallest window its rows take the place of the steps.
+        if !(tight && (self.auto_more || self.interrupted)) {
+            w::timeline(
+                ui_,
+                dark,
+                &items,
+                if tight {
+                    31.0
+                } else if compact {
+                    38.0
+                } else {
+                    44.0
+                },
+            );
+            ui_.add_space(2.0);
+        }
 
-        let can = Controls::of(&self.state).can_start && (setup_needed || self.has_cores());
-        let label = if setup_needed {
-            t(Key::DriverEngines)
+        let setting_up = self.setup_busy.is_some() && setup_needed;
+        let can = Controls::of(&self.state).can_start
+            && !setting_up
+            && (setup_needed || self.has_cores());
+        let label = if setting_up {
+            t(Key::SetupRunning)
+        } else if setup_needed {
+            t(Key::SetupEverything)
         } else if view.fresh && view.phase <= 1 {
             t(Key::Start)
         } else {
             t(Key::Continue)
         };
         if w::big_button(ui_, dark, label, w::ButtonStyle::Accent, can).clicked() {
-            self.start_or_go_on_now();
+            if setup_needed {
+                self.start_setup("everything");
+            } else {
+                self.start_or_go_on_now();
+            }
+        }
+        if let Some(problem) = self.setup_problem.as_ref().filter(|_| setup_needed) {
+            paragraph(ui_, problem, ui::TEXT_SMALL, p.danger);
+        } else if view.fresh && !compact && self.platform.memory_below_rating() {
+            let note =
+                text::memory_note(lang, &self.platform.memory_now, &self.platform.memory_rated);
+            paragraph(ui_, &note, ui::TEXT_SMALL, p.accent);
         }
         if !self.has_cores() && !setup_needed {
             paragraph(ui_, t(Key::NoCoreChosen), ui::TEXT_SMALL, p.danger);
@@ -322,7 +367,12 @@ impl App {
             };
             paragraph(ui_, hint, ui::TEXT_SMALL - 1.0, p.muted);
         }
-        if !self.auto_more && !setup_needed && self.has_cores() {
+        if !self.auto_more
+            && !setup_needed
+            && self.has_cores()
+            && self.crash.is_none()
+            && !self.interrupted
+        {
             ui_.add_space(2.0);
             if w::button(ui_, dark, t(Key::AutoMore), w::ButtonStyle::Quiet, true).clicked() {
                 self.auto_more = true;
@@ -337,6 +387,31 @@ impl App {
                 .get(&(core as u32))
                 .is_some_and(|k| k.is_known_bad(*held))
         })
+    }
+
+    /// Another PboStudio is testing: nothing can be started here, and the values shown are not those of the person.
+    fn elsewhere_view(&mut self, ui_: &mut egui::Ui) {
+        let dark = self.dark;
+        let p = ui::palette(dark);
+        let lang = self.lang;
+        let surface = ui::Surface {
+            margin: 14.0,
+            ..ui::Surface::inset(dark).tinted(p.accent, 0.16)
+        };
+        ui::surface(ui_, dark, surface, |ui_| {
+            ui_.label(
+                egui::RichText::new(text::tr(lang, Key::ElsewhereTitle))
+                    .size(17.0)
+                    .strong()
+                    .color(p.accent),
+            );
+            paragraph(
+                ui_,
+                text::tr(lang, Key::ElsewhereBody),
+                ui::TEXT_BODY,
+                p.muted,
+            );
+        });
     }
 
     /// The run in progress: what is being tested, how far, and the one button that stops it.
@@ -363,10 +438,14 @@ impl App {
             _ => String::new(),
         };
         ui_.label(
-            egui::RichText::new(t(Key::RunningTitle))
-                .size(19.0)
-                .strong()
-                .color(p.ok),
+            egui::RichText::new(t(if self.run_by_agent {
+                Key::RunningByAgent
+            } else {
+                Key::RunningTitle
+            }))
+            .size(19.0)
+            .strong()
+            .color(p.ok),
         );
         ui_.add_space(2.0);
         ui_.label(egui::RichText::new(state_text).size(16.0).strong());
@@ -375,7 +454,44 @@ impl App {
                 egui::RichText::new(format!("{}: {margin}", t(Key::ValueUnderTest))).color(p.muted),
             );
         }
+        if self.rounds > 0 {
+            ui_.label(egui::RichText::new(text::rounds_so_far(lang, self.rounds)).color(p.ok));
+        }
+        // The clock of the whole run, so that nobody has to add the tests up.
+        if let Some(left) = self.seconds_left() {
+            ui_.add_space(8.0);
+            ui_.horizontal(|ui_| {
+                ui_.spacing_mut().item_spacing.x = 10.0;
+                let clock = pbo_core::duration::hours_seconds(left);
+                ui_.label(
+                    egui::RichText::new(if left > 0 {
+                        clock.as_str()
+                    } else {
+                        t(Key::NearlyDone)
+                    })
+                    .monospace()
+                    .size(26.0)
+                    .strong()
+                    .color(p.accent),
+                );
+                if left > 0 {
+                    ui_.label(egui::RichText::new(t(Key::LeftAtMost)).color(p.muted));
+                }
+            });
+        }
         ui_.add_space(8.0);
+        let tests = if self.run_tests > 1 && self.run_tests_begun > 0 {
+            format!(
+                "   {}",
+                text::test_of(
+                    lang,
+                    self.run_tests_begun.min(self.run_tests),
+                    self.run_tests
+                )
+            )
+        } else {
+            String::new()
+        };
         if self.test_seconds > 0 {
             let elapsed = self.test_began.elapsed().as_secs_f32();
             let done = (elapsed / self.test_seconds as f32).min(1.0);
@@ -388,7 +504,7 @@ impl App {
             };
             ui_.label(
                 egui::RichText::new(format!(
-                    "{} / {}",
+                    "{} / {}{tests}",
                     clock(elapsed as i64),
                     clock(self.test_seconds as i64)
                 ))
@@ -416,6 +532,11 @@ impl App {
                 ui_.ctx().request_repaint_after(Duration::from_millis(500));
             }
         }
+        // What the person can do for more performance is said while it happens, too.
+        if let Some(note) = text::throttled(lang, &self.throttled) {
+            ui_.add_space(6.0);
+            paragraph(ui_, &note, ui::TEXT_SMALL, p.accent);
+        }
         ui_.add_space(10.0);
         let can_stop = Controls::of(&self.state).can_stop;
         if w::big_button(ui_, dark, t(Key::Stop), w::ButtonStyle::Danger, can_stop).clicked() {
@@ -423,7 +544,12 @@ impl App {
         }
         ui_.add_space(8.0);
         // The last lines of the log, so something is seen to happen.
-        let lines: Vec<String> = self.log.iter().rev().take(7).rev().cloned().collect();
+        // As many as fit: a note above takes some of the room in the smallest window.
+        let room = ((ui_.available_height() - 24.0) / 21.0).clamp(0.0, 7.0) as usize;
+        if room == 0 {
+            return;
+        }
+        let lines: Vec<String> = self.log.iter().rev().take(room).rev().cloned().collect();
         let surface = ui::Surface {
             margin: 10.0,
             ..ui::Surface::inset(dark)
@@ -448,19 +574,58 @@ impl App {
         let p = ui::palette(dark);
         let lang = self.lang;
         let t = move |k: Key| text::tr(lang, k);
+        // Stopped while the proof went on: what it had proven by then stands.
+        let proven = self.rounds > 0 && self.auto_end != Some(AutoEnd::NotProven);
+        let rounds = text::rounds_held(lang, self.rounds, &self.plan.cores, self.held.len());
         let headline = match &self.state {
+            State::Finished | State::Halted(HaltReason::StoppedByPerson) if proven => &rounds,
+            State::Finished if self.auto_end == Some(AutoEnd::NotProven) => t(Key::AutoNotProven),
             State::Finished => t(Key::StateFinished),
             State::Halted(HaltReason::StoppedByPerson) => t(Key::StateStopped),
             State::Halted(HaltReason::LimitReached) => t(Key::StateLimit),
             State::Halted(HaltReason::Inconclusive) => t(Key::StateInconclusive),
             _ => "",
         };
+        let bad = self.auto_end == Some(AutoEnd::NotProven)
+            || matches!(
+                self.state,
+                State::Halted(HaltReason::Inconclusive | HaltReason::LimitReached)
+            );
         ui_.label(
             egui::RichText::new(headline)
                 .size(19.0)
                 .strong()
-                .color(p.ok),
+                .color(if bad { p.danger } else { p.ok }),
         );
+        // What went wrong is in the lines of the run; there is nowhere else to read it.
+        if bad {
+            let went_wrong = |l: &&String| {
+                [
+                    "FAILED",
+                    "not tested",
+                    "not finished",
+                    "cannot",
+                    "could not",
+                ]
+                .iter()
+                .any(|word| l.contains(word))
+            };
+            let line = self.log.iter().rev().find(went_wrong);
+            if let Some(line) = line.or(self.log.last()) {
+                ui_.add(
+                    egui::Label::new(
+                        egui::RichText::new(line.as_str())
+                            .size(ui::TEXT_SMALL)
+                            .color(p.muted),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+            }
+        }
+        if let Some(note) = text::throttled(lang, &self.throttled) {
+            paragraph(ui_, &note, ui::TEXT_SMALL, p.accent);
+        }
         ui_.add_space(6.0);
         let surface = ui::Surface {
             margin: 12.0,
@@ -474,41 +639,57 @@ impl App {
             });
         });
         ui_.add_space(10.0);
+        self.going_off_strip(ui_);
         let mut keep = false;
         let mut done = false;
+        let mut go_on = false;
+        let mut page = false;
         if w::big_button(ui_, dark, t(Key::Dismiss), w::ButtonStyle::Accent, true).clicked() {
             done = true;
         }
-        // The values are gone after a restart unless the UEFI has them: the way to enter them is one click away.
-        if w::button(ui_, dark, t(Key::EnterInBios), w::ButtonStyle::Quiet, true).clicked() {
-            self.show_bios = true;
+        // What can be done with the values, two to a row. They are gone after a restart unless the UEFI has them or they are set at
+        // every logon.
+        let mut choices: Vec<(Key, &str)> = Vec::new();
+        if proven {
+            choices.push((Key::GoOnProving, t(Key::GoOnProvingTip)));
         }
-        if w::button(
-            ui_,
-            dark,
-            t(Key::SaveAsLogonProfile),
-            w::ButtonStyle::Quiet,
-            true,
-        )
-        .clicked()
-        {
-            keep = true;
+        choices.push((Key::EnterInBios, t(Key::EnterInBiosHint)));
+        choices.push((Key::SaveAsLogonProfile, t(Key::EnterInBiosHint)));
+        choices.push((Key::SavePage, t(Key::SavePageTip)));
+        let gap = 8.0;
+        let width = (ui_.available_width() - gap) / 2.0;
+        for pair in choices.chunks(2) {
+            ui_.horizontal(|ui_| {
+                ui_.spacing_mut().item_spacing.x = gap;
+                for (key, tip) in pair {
+                    if w::pill(ui_, dark, t(*key), false, width)
+                        .on_hover_text(*tip)
+                        .clicked()
+                    {
+                        match key {
+                            Key::GoOnProving => go_on = true,
+                            Key::EnterInBios => self.show_bios = true,
+                            Key::SaveAsLogonProfile => keep = true,
+                            _ => page = true,
+                        }
+                    }
+                }
+            });
         }
-        if keep && !self.is_preview() {
-            if let Some(m) = &self.info {
-                let tm = os::local_time();
-                let at = format!(
-                    "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-                    tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second
-                );
-                let _ = self.store.save_profile(&m.brand, &self.held, &at);
-                let msg = t(Key::Saved);
-                self.say_toast(msg);
-            }
+        if page {
+            self.save_page();
+        }
+        if go_on {
+            self.go_on_proving();
+            return;
+        }
+        // Saved and the logon task made: the saved values alone would never be written.
+        if keep {
+            self.set_every_start(true);
         }
         paragraph(ui_, t(Key::EnterInBiosHint), ui::TEXT_SMALL - 1.0, p.muted);
         if done {
-            self.command(Command::Dismiss);
+            self.dismiss_result();
         }
     }
 
@@ -841,6 +1022,8 @@ impl App {
             };
             if w::segmented(ui_, dark, &mut idx, &labels) {
                 self.plan.search = [Search::Off, Search::Coarse, Search::Fine][idx];
+                // A search has the others out of the way; a test of the held values leaves them alone, unless it is chosen.
+                self.plan.isolate = idx != 0;
             }
         });
         if let Some(step) = self.plan.search.step_size() {
@@ -865,7 +1048,7 @@ impl App {
             });
         }
         // At an error: only for a test of the held values; a search is how a core is found to fail.
-        ui_.add_enabled_ui(self.plan.search == Search::Off, |ui_| {
+        if self.plan.search == Search::Off {
             Self::labelled_tip(ui_, dark, t(Key::AdvOnError), t(Key::OnErrorTip), |ui_| {
                 let labels = [
                     t(Key::OnErrorContinue),
@@ -880,9 +1063,26 @@ impl App {
                     self.plan.on_error = OnError::ALL[idx];
                 }
             });
+        }
+        w::checkbox(ui_, dark, &mut self.plan.isolate, t(Key::Isolate))
+            .on_hover_text(t(Key::IsolateTip));
+        ui_.horizontal(|ui_| {
+            ui_.spacing_mut().item_spacing.x = 8.0;
+            ui_.add_sized(
+                [100.0, 30.0],
+                egui::Label::new(egui::RichText::new(t(Key::PauseBetween)).color(p.muted))
+                    .truncate(),
+            )
+            .on_hover_text(t(Key::PauseBetweenTip));
+            let steps = Self::count_stepper(ui_, dark, self.plan.pause.div_ceil(5), 0, 60);
+            if steps != self.plan.pause.div_ceil(5) {
+                self.plan.pause = steps * 5;
+            }
+            ui_.label(egui::RichText::new(text::seconds(lang, self.plan.pause)).color(p.muted));
+            ui_.add_space(10.0);
+            w::checkbox(ui_, dark, &mut self.plan.notify, t(Key::AdvSound))
+                .on_hover_text(t(Key::SoundTip));
         });
-        w::checkbox(ui_, dark, &mut self.plan.notify, t(Key::AdvSound))
-            .on_hover_text(t(Key::SoundTip));
     }
 
     /// A label on the left in a fixed column, and the control filling the rest of the row.
@@ -967,7 +1167,10 @@ impl App {
         let editable = Controls::of(&self.state).can_edit_plan;
         let mut run_plan = false;
         let mut plan_io = 0;
-        ui_.spacing_mut().item_spacing.y = 5.0;
+        // In the smallest window the rows move together and what only explains is left out: the button has to be there.
+        let tight = ui_.available_height() < 480.0;
+        let spacing = if tight { 3.0 } else { 5.0 };
+        ui_.spacing_mut().item_spacing.y = spacing;
 
         // Two pages: what to test, and how to run it. The same footer under both.
         let mut page = self.adv_page.min(1);
@@ -979,7 +1182,7 @@ impl App {
         );
         self.adv_page = page;
         ui_.add_enabled_ui(editable, |ui_| {
-            ui_.spacing_mut().item_spacing.y = 5.0;
+            ui_.spacing_mut().item_spacing.y = spacing;
             if page == 0 {
                 self.adv_test_page(ui_);
             } else {
@@ -1000,7 +1203,7 @@ impl App {
             );
         }
         let adjusted = self.plan.adjusted_parts();
-        if adjusted > 0 {
+        if adjusted > 0 && !tight {
             ui_.horizontal(|ui_| {
                 ui::chip(ui_, dark, &text::adjusted(lang, adjusted), ChipKind::Accent);
                 if w::button(
@@ -1008,7 +1211,7 @@ impl App {
                     dark,
                     t(Key::BackToRecommendation),
                     w::ButtonStyle::Quiet,
-                    true,
+                    editable,
                 )
                 .clicked()
                 {
@@ -1020,14 +1223,29 @@ impl App {
         // The caption of the command line, and the plan file buttons at the right end of the same line.
         ui_.horizontal(|ui_| {
             ui_.spacing_mut().item_spacing.x = 6.0;
-            w::section_label(ui_, dark, t(Key::TheseCommandLine));
+            if !tight {
+                w::section_label(ui_, dark, t(Key::TheseCommandLine));
+            } else if adjusted > 0
+                && w::button_sized(
+                    ui_,
+                    dark,
+                    t(Key::BackToRecommendation),
+                    w::ButtonStyle::Quiet,
+                    editable,
+                    26.0,
+                )
+                .on_hover_text(text::adjusted(lang, adjusted))
+                .clicked()
+            {
+                self.plan = Plan::recommended();
+            }
             ui_.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui_| {
                 if w::button_sized(
                     ui_,
                     dark,
                     t(Key::PlanLoadShort),
                     w::ButtonStyle::Quiet,
-                    true,
+                    editable,
                     26.0,
                 )
                 .on_hover_text(t(Key::PlanLoad))

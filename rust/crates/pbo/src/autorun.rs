@@ -21,14 +21,31 @@ use crate::commands::{self, Options};
 use crate::store::Store;
 use crate::stress::EngineKind;
 
-/// How many phases one `pbo auto` runs at most: the campaign has three, and a step that changes nothing ends it earlier.
-const MAX_RUNS: u32 = 12;
 /// How many automatic continuations in a row after crashes before it stops and waits for the person.
 pub const MAX_RESUMES_IN_A_ROW: u32 = 3;
 /// After this long without a crash the count of continuations starts again.
 const RESUME_WINDOW_SECONDS: i64 = 12 * 3600;
 /// The default countdown before a continuation, in seconds.
 pub const DEFAULT_COUNTDOWN_SECONDS: u64 = 60;
+/// How long Windows has to be up before Auto goes on. Two unexpected shutdowns, each within two minutes of a start, and the next
+/// start goes into Automatic Repair instead of Windows: a core that fails at once must not bring that about.
+const UP_BEFORE_GOING_ON_SECONDS: u64 = 180;
+
+/// The countdown: what was asked for, and longer when Windows has only just started.
+fn countdown(asked: u64, up_seconds: u64) -> u64 {
+    asked.max(UP_BEFORE_GOING_ON_SECONDS.saturating_sub(up_seconds))
+}
+
+/// What Auto does besides its steps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Extras {
+    /// Go on proving, round after round, until it is stopped or a core fails.
+    keep_proving: bool,
+    /// Switch the computer off at the end.
+    shut_down: bool,
+    /// The person's own address for a message at the end.
+    webhook: Option<String>,
+}
 
 fn file(store: &Store, name: &str) -> PathBuf {
     store.root.join(name)
@@ -41,8 +58,9 @@ pub(crate) fn write_marker(store: &Store, args: &[String]) {
     let _ = std::fs::write(file(store, "auto_last.txt"), args.join("\n"));
 }
 
-/// `pbo auto [--intensity fast|normal|thorough] [options of run and tune]`.
+/// `pbo auto [--intensity fast|normal|thorough] [--keep-proving] [--shutdown] [--webhook URL] [options of run and tune]`.
 pub fn auto(args: &[String]) -> i32 {
+    let mut extras = Extras::default();
     let mut intensity = Intensity::Fast;
     let mut rest: Vec<String> = Vec::new();
     let mut it = args.iter();
@@ -52,6 +70,18 @@ pub fn auto(args: &[String]) -> i32 {
                 Some(i) => intensity = i,
                 None => {
                     eprintln!("--intensity takes fast, normal or thorough");
+                    return 2;
+                }
+            }
+        } else if a == "--keep-proving" {
+            extras.keep_proving = true;
+        } else if a == "--shutdown" {
+            extras.shut_down = true;
+        } else if a == "--webhook" {
+            match it.next().filter(|u| crate::around::is_web_address(u)) {
+                Some(url) => extras.webhook = Some(url.clone()),
+                None => {
+                    eprintln!("--webhook takes an address that begins with https://");
                     return 2;
                 }
             }
@@ -66,24 +96,65 @@ pub fn auto(args: &[String]) -> i32 {
             return 2;
         }
     };
+    let unused = ignored_options(&rest);
+    if !unused.is_empty() {
+        println!(
+            "Not used by Auto, which brings its own tests: {}",
+            unused.join(" ")
+        );
+    }
     // Ctrl+C and closing the console stop the test and put the value back instead of ending the program at once.
     os::handle_ctrl_c();
     let store = Store::beside_program();
     if let Some((old, new)) =
-        store.set_aside_if_bios_changed(&os::bios_version().unwrap_or_default())
+        store.set_aside_if_changed(&os::bios_version().unwrap_or_default(), &os::brand_string())
     {
-        println!("The BIOS changed from {old} to {new} since the values were learned: what was learned is set aside and the cores are measured again.");
+        println!("The BIOS or the processor changed since the values were learned ({old}, now {new}): what was learned is set aside and the cores are measured again.");
     }
     // How it was started, for the continuation after a crash.
     write_marker(&store, args);
     let named_step = rest.iter().any(|a| a == "--fine" || a == "--step");
-    let code = drive(&o, intensity, named_step);
+    let code = drive(&o, intensity, named_step, &extras);
     // The file that says how it was started is there only while it runs: a crash leaves it behind, and that is what lets
     // `pbo resume --continue` tell a run that was cut off from one that ended. The same goes for the count of
     // continuations in a row: a run that ends by itself, however it ends, was not taken down.
     let _ = std::fs::remove_file(file(&store, "auto_resume.txt"));
     let _ = std::fs::remove_file(file(&store, "auto_last.txt"));
     code
+}
+
+/// Options of `run` and `tune` that Auto does not use, because each of its steps says itself what is run and for how long. They
+/// are named, not dropped in silence.
+fn ignored_options(args: &[String]) -> Vec<&str> {
+    const NOT_USED: [&str; 11] = [
+        "--seconds",
+        "--engine",
+        "--mode",
+        "--fft",
+        "--then",
+        "--rounds",
+        "--smt",
+        "--transient",
+        "--order",
+        "--isolate",
+        "--together",
+    ];
+    args.iter()
+        .map(String::as_str)
+        .filter(|a| NOT_USED.contains(a))
+        .collect()
+}
+
+/// The test programs Auto needs and cannot find. Both: its first and its last step use each of them.
+pub(crate) fn missing_engines() -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if !crate::setup::prime95_present() {
+        missing.push("Prime95");
+    }
+    if !crate::setup::ycruncher_present() {
+        missing.push("y-cruncher");
+    }
+    missing
 }
 
 /// The plan every step of the campaign is made from: the person's options, and the steps of the intensity unless they
@@ -112,17 +183,53 @@ fn base_plan(o: &Options, intensity: Intensity, named_step: bool) -> Plan {
     plan
 }
 
-fn drive(o: &Options, intensity: Intensity, named_step: bool) -> i32 {
+/// The end of Auto, however it came: what is kept, who is told, and whether the computer goes off.
+fn end(extras: &Extras, cores: &[u32], rounds: u32, proven: bool) {
+    let store = Store::beside_program();
+    let Ok(machine) = commands::open_machine() else {
+        return;
+    };
+    let result = crate::around::Result {
+        cpu: machine.brand.clone(),
+        values: machine.read_margins().unwrap_or_default(),
+        cores: cores.iter().map(|c| *c as usize).collect(),
+        rounds: if proven { rounds.max(1) } else { 0 },
+        at: crate::around::now_text(),
+    };
+    if proven && crate::around::proven(&store, &result) {
+        println!("The profile for every start of Windows now holds these values.");
+    }
+    let sent = crate::around::message(
+        extras.webhook.as_deref(),
+        &crate::around::end_message(&result, proven),
+    );
+    if let Some(thread) = sent {
+        let _ = thread.join();
+    }
+    if extras.shut_down && !os::cancelled() && crate::around::shut_down() {
+        println!(
+            "The computer goes off in {} seconds; `shutdown /a` calls it back.",
+            crate::around::SHUTDOWN_SECONDS
+        );
+    }
+}
+
+fn drive(o: &Options, intensity: Intensity, named_step: bool, extras: &Extras) -> i32 {
     let base = base_plan(o, intensity, named_step);
-    let mut state = campaign::State::default();
-    let mut last_clean = true;
+    let mut auto = if extras.keep_proving {
+        campaign::Auto::keep_proving()
+    } else {
+        campaign::Auto::default()
+    };
     println!(
         "Auto, {} (steps of {}, safety {}).",
         intensity.id(),
         base.search.step_size().unwrap_or(3),
         base.guardband
     );
-    for _ in 0..MAX_RUNS {
+    let missing = missing_engines();
+    let step_size = base.search.step_size().unwrap_or(3) as i32;
+    loop {
         if os::cancelled() {
             println!("Auto cancelled.");
             return 130;
@@ -164,31 +271,44 @@ fn drive(o: &Options, intensity: Intensity, named_step: bool) -> i32 {
             &knowledge,
             chip_limit,
             true,
-            crate::stress::find_prime95().is_some(),
+            missing.is_empty(),
             &headroom,
+            step_size,
         );
-        let decision = campaign::decide(&state, &step, &held, last_clean);
-        match decision.verdict {
+        match auto.next(&step, &held) {
             Verdict::NeedsSetup => {
                 eprintln!(
-                    "Auto needs the driver and a test program first: `pbo setup pawnio`, `pbo setup all`."
+                    "Auto needs both test programs; missing: {}. `pbo setup all` installs them.",
+                    missing.join(", ")
                 );
                 return 1;
             }
             Verdict::Done => {
-                println!("Auto is done: every core has held under every load.");
+                println!(
+                    "Auto is done: {} held under every load.",
+                    pbo_app::text::who(
+                        pbo_app::text::Lang::En,
+                        &cores.iter().map(|c| *c as usize).collect::<Vec<_>>(),
+                        held.len()
+                    )
+                );
+                end(extras, &cores, auto.proven_rounds(), true);
                 return 0;
             }
             Verdict::Stalled => {
-                println!(
-                    "Auto stopped: the next step would run over the same values as the last one, so it would find nothing new."
-                );
-                return 0;
+                println!("{}", stalled_text(auto.last_clean()));
+                end(extras, &cores, 0, false);
+                return 1;
             }
             Verdict::Run => {}
         }
         let phase = step.stage.phase_number().max(1);
-        let Some(plan) = Plan::campaign_step(&step, &base, intensity) else {
+        let round = if step.stage == campaign::Stage::Confirm {
+            crate::around::next_proof_round(&Store::beside_program())
+        } else {
+            0
+        };
+        let Some(plan) = Plan::campaign_step(&step, &base, intensity, round) else {
             eprintln!("no test list '{}'", step.profile.name());
             return 1;
         };
@@ -206,20 +326,53 @@ fn drive(o: &Options, intensity: Intensity, named_step: bool) -> i32 {
         options.yc_tests = o.yc_tests.clone();
         options.yc_memory_mb = o.yc_memory_mb;
         options.pause = o.pause;
+        options.restore_point = o.restore_point;
         let code = if plan.search != Search::Off {
             commands::tune_with(&options, None)
         } else {
             commands::run_with(&options, None)
         };
-        state.ran(step.stage, &step.cores, &held);
-        last_clean = code == 0;
         if os::cancelled() {
-            println!("Auto cancelled.");
+            // Stopped in the middle of a step; the rounds of the proof before it still stand.
+            match auto.proven_rounds() {
+                0 => println!("Auto cancelled."),
+                n => println!("Auto stopped: every core held in {n} round(s) of the proof."),
+            }
             return 130;
         }
+        auto.ended(code == 0);
+        if extras.keep_proving && auto.proven_rounds() > 0 {
+            println!(
+                "Every core has held in {} round(s) of the proof; going on until it is stopped.",
+                auto.proven_rounds()
+            );
+            keep_round(&cores, auto.proven_rounds());
+        }
     }
-    println!("Auto stopped after {MAX_RUNS} runs.");
-    0
+}
+
+/// A round of the proof has passed and the next one is about to start: what is proven by now is kept, whatever happens next.
+fn keep_round(cores: &[u32], rounds: u32) {
+    let Ok(machine) = commands::open_machine() else {
+        return;
+    };
+    let result = crate::around::Result {
+        cpu: machine.brand.clone(),
+        values: machine.read_margins().unwrap_or_default(),
+        cores: cores.iter().map(|c| *c as usize).collect(),
+        rounds,
+        at: crate::around::now_text(),
+    };
+    crate::around::proven(&Store::beside_program(), &result);
+}
+
+/// Why Auto ends before its proof is complete. Not a success: no core has been proven.
+fn stalled_text(last_clean: bool) -> &'static str {
+    if last_clean {
+        "Auto stopped before its end: the next step would run over the same values as the last one, so it would find nothing new. The values are not proven."
+    } else {
+        "Auto stopped before its end: the last step did not go through (the lines above say why), and running it again over the same values would change nothing. The values are not proven."
+    }
 }
 
 /// Cancels a continuation that is counting down (`pbo resume --cancel`, or the window).
@@ -318,10 +471,17 @@ pub fn continue_after_crash(countdown_seconds: u64) -> bool {
         }
         Ok(args) => {
             let _ = std::fs::remove_file(file(&store, "auto_cancel"));
+            let countdown_seconds = countdown(countdown_seconds, os::uptime_ms() / 1000);
             if crate::gui::run_continuing(countdown_seconds, None) == 0 {
                 true
             } else {
                 // No window (no desktop, or it could not be opened): it goes on here, as `pbo auto`.
+                for _ in 0..countdown_seconds {
+                    if cancel_requested(&store) {
+                        return false;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
                 note_continuation(&store);
                 auto(&args) == 0
             }
@@ -353,6 +513,24 @@ mod tests {
         assert_eq!(base_plan(&o, Intensity::Fast, true).search, Search::Step(2));
         let o = options(&["--fine"]);
         assert_eq!(base_plan(&o, Intensity::Normal, true).search, Search::Fine);
+    }
+
+    #[test]
+    fn auto_never_goes_on_before_windows_has_been_up_for_three_minutes() {
+        assert_eq!(countdown(60, 25), 155);
+        assert_eq!(countdown(60, 150), 60);
+        assert_eq!(countdown(0, 5000), 0);
+        assert_eq!(countdown(600, 25), 600);
+    }
+
+    #[test]
+    fn what_auto_does_not_use_is_named() {
+        let args: Vec<String> = ["--cores", "1", "--smt", "--seconds", "20"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(ignored_options(&args), vec!["--smt", "--seconds"]);
+        assert!(ignored_options(&["--step".to_string(), "3".to_string()]).is_empty());
     }
 
     #[test]

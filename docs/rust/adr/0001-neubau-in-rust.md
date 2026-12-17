@@ -1,6 +1,6 @@
 # ADR-0001: Neubau in Rust statt Aufräumen in C#
 
-- **Status:** Bestätigt nach Gate G0 am 2026-11-05 ([Ergebnis](../stages/E0.md)); Rückfallweg A bleibt für spätere Gates
+- **Status:** Umgesetzt. Die C#-Linie ist beendet (Eigentümer, 2026-12-16)
 - **Datum:** 2026-11-04
 
 ## Kontext
@@ -40,3 +40,13 @@ Parität weiter und bekommt ab Gate G3 nur noch Fehlerkorrekturen.
 
 Gate **G0**: Ein Prototyp liest auf der 5800X3D CO-Werte, Telemetrie und Topologie *identisch* zu C#. Scheitert er,
 gilt Alternative A.
+
+## Nachtrag 2026-12-16: Ende der C#-Linie
+
+Entschieden vom Eigentümer. **1.1.3 ist die letzte C#-Fassung.** Sie bekommt keine Korrekturen mehr.
+
+- Die Rust-Fassung hat sie abgelöst und ist die neueste Veröffentlichung. Zwei Linien zu pflegen kostet Zeit ohne Nutzen.
+- Im Code von 1.1.3 stehen zwei Fehler, die in Rust behoben sind (dort gelesen, nicht nachgemessen): Prime95 30.8 bekommt den
+  gewählten Befehlssatz nicht, und die Kampagne verlangt die Grenze eines Kerns genauer, als die Suche sie findet.
+- Die alten Releases bleiben abrufbar, der Quelltext in `src/` bleibt als Nachschlagewerk. `pbo import` übernimmt die Daten.
+- Was der C#-Fassung voraus war und in Rust fehlt, ist eine Lücke von Rust und steht in der [Übersicht](README.md).

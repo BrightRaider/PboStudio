@@ -59,14 +59,7 @@ impl App {
     pub(super) fn health(&self) -> (u32, Vec<&'static str>) {
         let mut score = 100u32;
         let mut missing = Vec::new();
-        let driver_ok = self.link.is_some()
-            || match pbo_smu::driver_status() {
-                Ok(()) => true,
-                // Access denied: the driver is there, this window just has no rights; the helper has them.
-                Err(pbo_smu::Error::DriverUnavailable(5)) => true,
-                Err(_) => false,
-            };
-        if !driver_ok {
+        if !self.driver_present() {
             score -= 40;
             missing.push("PawnIO");
         }
@@ -74,8 +67,8 @@ impl App {
             score -= 30;
             missing.push("Prime95");
         }
-        if !crate::setup::ycruncher_present() {
-            score -= 10;
+        if !self.ycruncher_found {
+            score -= 30;
             missing.push("y-cruncher");
         }
         (score, missing)
@@ -83,6 +76,11 @@ impl App {
 
     /// Without rights the window has nothing to show: a single, plain invitation to give it some.
     pub(super) fn no_access_card(&mut self, ui_: &mut egui::Ui) {
+        // Without the driver the rights would not help either: that comes first.
+        if !self.driver_present() || (self.setup_busy.is_some() && self.machine_error.is_some()) {
+            self.first_start_card(ui_);
+            return;
+        }
         let dark = self.dark;
         let p = ui::palette(dark);
         let lang = self.lang;
@@ -102,9 +100,13 @@ impl App {
                 w::lock(ui_, dark, 60.0);
                 ui_.add_space(14.0);
                 ui_.label(
-                    egui::RichText::new(t(Key::NotElevatedTitle))
-                        .size(22.0)
-                        .strong(),
+                    egui::RichText::new(t(if err.is_some() {
+                        Key::NoProcessorTitle
+                    } else {
+                        Key::NotElevatedTitle
+                    }))
+                    .size(22.0)
+                    .strong(),
                 );
                 ui_.add_space(4.0);
                 ui_.allocate_ui_with_layout(
@@ -176,6 +178,10 @@ impl App {
 
     /// Writes every changed value through the checked path and says what the processor holds afterwards.
     pub(super) fn apply_pending(&mut self) {
+        // Not under a run, whichever way it was asked for (the button is off then, the shortcut is not).
+        if !Controls::of(&self.state).can_edit_plan {
+            return;
+        }
         if self.edit.is_empty() {
             let msg = text::tr(self.lang, Key::NothingToApply);
             self.say_toast(msg);
@@ -207,7 +213,7 @@ impl App {
     }
 
     /// One value, written through the helper or directly. A family nobody has checked proves the write path first.
-    fn write_core(&mut self, core: usize, value: i32) -> Result<i32, String> {
+    pub(super) fn write_core(&mut self, core: usize, value: i32) -> Result<i32, String> {
         if self.is_preview() {
             return Err("a preview writes nothing".to_string());
         }
@@ -216,6 +222,9 @@ impl App {
         }
         let Some(m) = &self.machine else {
             return Err(text::tr(self.lang, Key::NotElevatedTitle).to_string());
+        };
+        let Some(_lock) = os::RunLock::acquire() else {
+            return Err(commands::ALREADY_TESTING.to_string());
         };
         if pbo_core::families::needs_selftest(&m.family) {
             match m.selftest(core) {
@@ -238,11 +247,15 @@ impl App {
             return;
         }
         self.logon_continue = on;
+        // Without values to set at every start the task has nothing left to do.
+        let remove = !on && !self.logon_profile;
         let (tx, rx) = mpsc::channel();
         self.setup_busy = Some(rx);
         let failed = self.t(Key::LogonTaskFailed).to_string();
         let args: Vec<String> = if on {
             vec!["on".to_string(), "--continue".to_string()]
+        } else if remove {
+            vec!["off".to_string()]
         } else {
             vec!["on".to_string()]
         };
@@ -265,13 +278,21 @@ impl App {
             if let Some(i) = &self.info {
                 let _ = self.store.save_profile(&i.brand, &self.held, &at);
             }
+        } else {
+            self.store.set_profile_aside();
         }
+        self.logon_profile = on;
         let (tx, rx) = mpsc::channel();
         self.setup_busy = Some(rx);
         let failed = self.t(Key::LogonTaskFailed).to_string();
-        let arg = if on { "on" } else { "off" };
+        // The task is made anew: what it does after a crash stays as it was chosen, also when the values are no longer set.
+        let stays = on || self.logon_continue;
+        let mut args = vec![if stays { "on" } else { "off" }.to_string()];
+        if self.logon_continue {
+            args.push("--continue".to_string());
+        }
         std::thread::spawn(move || {
-            let code = commands::autostart(&[arg.to_string()]);
+            let code = commands::autostart(&args);
             let _ = tx.send(if code == 0 { Ok(()) } else { Err(failed) });
         });
     }
@@ -329,8 +350,11 @@ impl App {
             &self.knowledge,
             info.deepest,
             driver_ready,
-            self.engine_found,
+            self.engine_found && self.ycruncher_found,
             &headroom,
+            self.auto_search()
+                .step_size()
+                .map_or(pbo_core::auto::PRESELECTED_STEP, |n| n as i32),
         );
         let phase = step.stage.phase_number();
         let left = |intensity: Intensity| {
@@ -382,6 +406,11 @@ impl App {
             "--guardband".to_string(),
             self.plan.guardband.to_string(),
         ];
+        match self.at_the_end {
+            AtTheEnd::Nothing => {}
+            AtTheEnd::KeepProving => args.push("--keep-proving".to_string()),
+            AtTheEnd::ShutDown => args.push("--shutdown".to_string()),
+        }
         if self.plan.start > 0 {
             args.push("--start".to_string());
             args.push(self.plan.start.to_string());
@@ -395,13 +424,14 @@ impl App {
         crate::autorun::write_marker(&self.store, &args);
     }
 
-    /// The start button: while the window counts down after a crash it goes on now (the same carried-on Auto, without
+    /// The start button of Auto: while the window counts down after a crash it goes on now (the same carried-on Auto, without
     /// the rest of the wait); otherwise the next step of the campaign.
     pub(super) fn start_or_go_on_now(&mut self) {
         if self.pending_continue.is_some() {
             self.continue_deadline = Some(Instant::now());
         } else {
-            self.start_auto();
+            // Auto goes through its steps by itself, to the end or until the person stops it.
+            self.begin_auto();
         }
     }
 
@@ -419,7 +449,12 @@ impl App {
         }
         let mut base = self.plan.clone();
         base.search = self.auto_search();
-        let Some(plan) = Plan::campaign_step(&view.step, &base, self.intensity) else {
+        let round = if view.step.stage == campaign::Stage::Confirm && !self.is_preview() {
+            crate::around::next_proof_round(&self.store)
+        } else {
+            0
+        };
+        let Some(plan) = Plan::campaign_step(&view.step, &base, self.intensity, round) else {
             return;
         };
         // The run view calls the phase its step.
@@ -506,7 +541,14 @@ impl App {
                 restore = true;
             }
         });
-        if restore && !self.is_preview() {
+        if restore {
+            self.start_restore();
+        }
+    }
+
+    /// Puts every core back to what it was proven to hold, in the background.
+    pub(super) fn start_restore(&mut self) {
+        if !self.is_preview() {
             let (tx, rx) = mpsc::channel();
             self.restore_busy = Some(rx);
             let link = self.link.clone();
@@ -562,7 +604,12 @@ impl App {
         if self.show_bios {
             let mut open = true;
             let mut copy = false;
-            let values = self.held.clone();
+            let mut set_again = false;
+            let earlier = self.earlier_result().cloned();
+            let values = match &earlier {
+                Some(k) if self.bios_earlier => k.values.clone(),
+                _ => self.held.clone(),
+            };
             egui::Window::new(t(Key::BiosTitle))
                 .open(&mut open)
                 .collapsible(false)
@@ -570,24 +617,72 @@ impl App {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui_| {
-                    ui_.set_width(420.0);
-                    ui_.label(t(Key::BiosBody));
+                    ui_.set_width(560.0);
+                    ui_.label(egui::RichText::new(t(Key::BiosBody)).size(ui::TEXT_SMALL));
                     ui_.add_space(8.0);
-                    for (c, v) in values.iter().enumerate() {
-                        let line = if *v < 0 {
-                            format!("Core {c:>2}   {v:>4}   ({}, {})", t(Key::BiosNegative), -v)
-                        } else {
-                            format!("Core {c:>2}   {v:>4}")
-                        };
-                        ui_.label(egui::RichText::new(line).monospace());
+                    // After a restart the cores no longer hold what was proven: both lists are here.
+                    if let Some(k) = &earlier {
+                        let mut which = usize::from(self.bios_earlier);
+                        if w::segmented(
+                            ui_,
+                            self.dark,
+                            &mut which,
+                            &[t(Key::BiosNow), t(Key::BiosEarlier)],
+                        ) {
+                            self.bios_earlier = which == 1;
+                        }
+                        if self.bios_earlier {
+                            ui_.label(
+                                egui::RichText::new(text::proven_at(
+                                    lang,
+                                    &k.at,
+                                    k.rounds,
+                                    &k.cores,
+                                    k.values.len(),
+                                ))
+                                .size(ui::TEXT_SMALL),
+                            );
+                        }
+                        ui_.add_space(4.0);
                     }
+                    // Two columns, so that also sixteen cores need no scrolling.
+                    let half = values.len().div_ceil(2);
+                    ui_.columns(2, |cols| {
+                        for (c, v) in values.iter().enumerate() {
+                            let line = if *v < 0 {
+                                format!("Core {c:>2}   {v:>4}   ({}, {})", t(Key::BiosNegative), -v)
+                            } else {
+                                format!("Core {c:>2}   {v:>4}")
+                            };
+                            cols[c / half.max(1)]
+                                .label(egui::RichText::new(line).monospace().size(13.0));
+                        }
+                    });
                     ui_.add_space(8.0);
-                    if w::button(ui_, self.dark, t(Key::Copy), w::ButtonStyle::Accent, true)
-                        .clicked()
-                    {
-                        copy = true;
-                    }
+                    ui_.horizontal(|ui_| {
+                        if w::button(ui_, self.dark, t(Key::Copy), w::ButtonStyle::Accent, true)
+                            .clicked()
+                        {
+                            copy = true;
+                        }
+                        if earlier.is_some()
+                            && self.bios_earlier
+                            && w::button(
+                                ui_,
+                                self.dark,
+                                t(Key::SetAgain),
+                                w::ButtonStyle::Quiet,
+                                Controls::of(&self.state).can_edit_plan,
+                            )
+                            .clicked()
+                        {
+                            set_again = true;
+                        }
+                    });
                 });
+            if set_again {
+                self.set_earlier_result();
+            }
             if copy {
                 let text = values
                     .iter()
@@ -622,6 +717,7 @@ impl App {
         let lang = self.lang;
         let t = move |k: Key| text::tr(lang, k);
         let p = ui::palette(dark);
+        let idle = Controls::of(&self.state).can_edit_plan;
         let mut check = false;
         let mut forget = false;
         ui::row(ui_, t(Key::ReadyTitle), None, |ui_| {
@@ -630,7 +726,7 @@ impl App {
             }
         });
         ui::row(ui_, t(Key::LearnedTitle), None, |ui_| {
-            if w::button(ui_, dark, t(Key::ForgetMemory), w::ButtonStyle::Quiet, true).clicked() {
+            if w::button(ui_, dark, t(Key::ForgetMemory), w::ButtonStyle::Quiet, idle).clicked() {
                 forget = true;
             }
         });
@@ -688,14 +784,65 @@ impl App {
                     / 3600.0;
             self.readiness = Some(pbo_core::readiness::evaluate(&crate::ready::gather(hours)));
         }
-        if forget && !self.is_preview() {
-            let _ = std::fs::remove_file(self.store.root.join("core_knowledge.json"));
-            self.knowledge.clear();
-            self.say_toast(t(Key::Forgotten));
+        if forget {
+            self.forget_learned();
         }
     }
 
+    pub(super) fn forget_learned(&mut self) {
+        if self.is_preview() {
+            return;
+        }
+        let _ = std::fs::remove_file(self.store.root.join("core_knowledge.json"));
+        self.knowledge.clear();
+        self.say_toast(self.t(Key::Forgotten));
+    }
+
+    /// Installs a test program or the driver in the background; the result comes through `poll_setup`.
+    pub(super) fn start_setup(&mut self, which: &str) {
+        if self.is_preview() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.setup_busy = Some(rx);
+        self.setup_problem = None;
+        let which = which.to_string();
+        std::thread::spawn(move || {
+            let mut problems = Vec::new();
+            let code = if which == "everything" {
+                crate::setup::everything(&mut problems)
+            } else {
+                crate::setup::run_collecting(&[which], &mut problems)
+            };
+            let _ = tx.send(if code == 0 {
+                Ok(())
+            } else {
+                Err(problems.join("\n"))
+            });
+        });
+    }
+
     fn setup_content(&mut self, ui_: &mut egui::Ui, dark: bool) {
+        let lang = self.lang;
+        let t = move |k: Key| text::tr(lang, k);
+        let mut page = self.setup_page;
+        w::segmented(
+            ui_,
+            dark,
+            &mut page,
+            &[t(Key::SetupPageParts), t(Key::SetupPageSettings)],
+        );
+        self.setup_page = page;
+        ui_.add_space(4.0);
+        if page == 0 {
+            self.setup_parts(ui_, dark);
+        } else {
+            self.setup_settings(ui_, dark);
+        }
+    }
+
+    /// What the program needs: the processor it found, the test programs and the driver.
+    fn setup_parts(&mut self, ui_: &mut egui::Ui, dark: bool) {
         let lang = self.lang;
         let t = move |k: Key| text::tr(lang, k);
         let mut install: Option<&str> = None;
@@ -724,7 +871,21 @@ impl App {
         });
         ui::row(ui_, t(Key::InfoBios), None, |ui_| {
             ui_.label(&bios);
+            let now = os::local_time();
+            if self.platform.bios_is_old(now.year, now.month) {
+                ui::chip(ui_, dark, t(Key::BiosOld), ChipKind::Accent);
+            }
         });
+        if let Some(speed) =
+            text::memory(lang, self.platform.memory_now, self.platform.memory_rated)
+        {
+            ui::row(ui_, t(Key::InfoMemory), None, |ui_| {
+                ui_.label(&speed);
+                if self.platform.memory_below_rating() {
+                    ui::chip(ui_, dark, t(Key::MemoryProfileOff), ChipKind::Accent);
+                }
+            });
+        }
         ui_.separator();
         for (label, key, ok) in rows {
             ui::row(ui_, label, None, |ui_| {
@@ -768,6 +929,19 @@ impl App {
                 ui::chip(ui_, dark, t(Key::SetupMissing), ChipKind::Accent);
             }
         });
+        if !busy
+            && !(self.engine_found && self.ycruncher_found && self.driver_present())
+            && w::big_button(
+                ui_,
+                dark,
+                t(Key::SetupEverything),
+                w::ButtonStyle::Accent,
+                true,
+            )
+            .clicked()
+        {
+            install = Some("everything");
+        }
         // Why the last step failed stays here: a message that is gone after three seconds cannot be read or copied.
         if let Some(problem) = &self.setup_problem {
             let p = ui::palette(dark);
@@ -781,17 +955,53 @@ impl App {
                 .selectable(true),
             );
         }
+        // The logon task starts this file with full rights, so whoever can replace it has them (ADR-0010).
+        if self.logon_task && !crate::commands::in_protected_folder() {
+            ui_.add(
+                egui::Label::new(
+                    egui::RichText::new(t(Key::LogonFolderWarning))
+                        .size(ui::TEXT_SMALL)
+                        .color(ui::palette(dark).accent),
+                )
+                .wrap(),
+            );
+        }
+        if let Some(which) = install {
+            self.start_setup(which);
+        }
+    }
+
+    /// What is set once: the restore point, the message, and the checks before a long run.
+    fn setup_settings(&mut self, ui_: &mut egui::Ui, dark: bool) {
+        let lang = self.lang;
+        let t = move |k: Key| text::tr(lang, k);
+        w::checkbox(ui_, dark, &mut self.restore_point, t(Key::RestorePoint))
+            .on_hover_text(t(Key::RestorePointTip));
+        ui::row(ui_, t(Key::Webhook), Some(t(Key::WebhookTip)), |ui_| {
+            let bad = !self.webhook.trim().is_empty()
+                && !crate::around::is_web_address(self.webhook.trim());
+            let mut field = egui::TextEdit::singleline(&mut self.webhook)
+                .hint_text("https://")
+                .desired_width(300.0);
+            if bad {
+                field = field.text_color(ui::palette(dark).danger);
+            }
+            ui_.add(field);
+        });
         ui_.separator();
         self.readiness_content(ui_, dark);
         ui_.separator();
         let mut run_selftest = false;
+        // It writes each core's value back: under a run that would undo the value being tested. Without the processor in this
+        // process (a window with a helper) there is nothing to test it with.
+        let can_selftest = Controls::of(&self.state).can_edit_plan && self.machine.is_some();
         ui::row(ui_, t(Key::InfoWritePath), None, |ui_| {
             if w::button(
                 ui_,
                 dark,
                 t(Key::InfoRunSelftest),
                 w::ButtonStyle::Quiet,
-                true,
+                can_selftest,
             )
             .clicked()
             {
@@ -817,21 +1027,6 @@ impl App {
                 ui_.label(e);
             }
             None => {}
-        }
-        if let Some(which) = install.filter(|_| !self.is_preview()) {
-            let (tx, rx) = mpsc::channel();
-            self.setup_busy = Some(rx);
-            self.setup_problem = None;
-            let which = which.to_string();
-            std::thread::spawn(move || {
-                let mut problems = Vec::new();
-                let code = crate::setup::run_collecting(&[which], &mut problems);
-                let _ = tx.send(if code == 0 {
-                    Ok(())
-                } else {
-                    Err(problems.join("\n"))
-                });
-            });
         }
     }
 }

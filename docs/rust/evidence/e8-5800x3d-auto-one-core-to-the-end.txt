@@ -1,0 +1,15 @@
+A whole Auto on one core in the window, to its result page (ADR-0015, ADR-0018)
+Ryzen 7 5800X3D, BIOS 1.S3, Windows 10, pbo 1.3.0 (not released), sha256 1b86c116e367d4abfa3b75baa633abd57ace76d78cb9792c403ff6dcdb3f9d61
+2026-12-16, 19:52 to 20:20, `pbo gui-preview live-auto`: the real window out of sight, started the way a click on Start does it and
+then only watched. Core 2, intensity fast, steps of 5, safety 3. It was put to -20 beforehand, so that there was something to search.
+
+19:52:05  step 1  others at 0    -20: Prime95 120 s, y-cruncher 120 s             held
+19:56:08  step 2  others at 0    -20, -25, -30: Prime95 180 s each                held; locked at -27
+20:05:11  step 3  all values     -27: Prime95 SSE, AVX, AVX2, y-cruncher, and
+                                 Prime95 SSE in the rhythm of a game, 180 s each   held
+20:20:15  "Auto is done", the result kept in auto_result.json, the state file gone
+
+No error and no machine check. Values before and after (core 2 put back to its own): -19 -25 -30 -30 -27 -30 -30 -30.
+
+What it found: the result page said "every core held" although only core 2 was tested. It now names the cores; the text was changed
+after this run. Not shown here: a core that fails, a crash, all eight cores.

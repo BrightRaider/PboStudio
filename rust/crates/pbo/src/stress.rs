@@ -91,6 +91,16 @@ pub fn find_ycruncher(generation: u32) -> Option<PathBuf> {
     None
 }
 
+/// y-cruncher's plain program: it makes the least heat, so the core runs at its highest clock. The usual one when it is not there.
+pub fn find_ycruncher_light(usual: &Path) -> PathBuf {
+    let folder = usual.parent().map(Path::to_path_buf).unwrap_or_default();
+    ["04-P4P.exe", "00-x86.exe"]
+        .iter()
+        .map(|name| folder.join(name))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| usual.to_path_buf())
+}
+
 #[derive(Debug, Clone)]
 pub struct Setup {
     pub kind: EngineKind,
@@ -105,6 +115,8 @@ pub struct Setup {
     pub yc_tests: Option<Vec<String>>,
     /// The memory y-cruncher gets for each logical processor, in MiB; none: 64.
     pub yc_memory_mb: Option<u32>,
+    /// How this load is interrupted, when it has a way of its own.
+    pub transient: Option<pbo_core::transient::Transient>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +124,8 @@ pub struct Failure {
     pub text: String,
     /// The engine ended on its own, which neither does during a stress test.
     pub process_gone: bool,
+    /// The exit code of an engine that is gone.
+    pub exit_code: Option<u32>,
 }
 
 pub struct Stress {
@@ -135,6 +149,16 @@ pub fn affinity_mask(logical: &[usize]) -> Option<usize> {
         mask |= 1 << l;
     }
     Some(mask)
+}
+
+/// Both of Prime95's settings files: which of them an instruction set is read from depends on its version.
+fn write_prime95_settings(dir: &Path, setup: &Setup, threads: u32) -> Result<(), String> {
+    let config = engine::prime95_config(setup.mode, setup.fft, 0, threads);
+    let local = engine::prime95_local_config(setup.mode);
+    for (name, text) in [("prime.txt", config), ("local.txt", local)] {
+        fs::write(dir.join(name), text.as_bytes()).map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
 }
 
 impl Stress {
@@ -163,9 +187,7 @@ impl Stress {
                     }
                 }
                 fs::create_dir_all(&dir).map_err(|e| format!("work folder: {e}"))?;
-                let config = engine::prime95_config(setup.mode, setup.fft, 0, threads);
-                fs::write(dir.join("prime.txt"), config.as_bytes())
-                    .map_err(|e| format!("prime.txt: {e}"))?;
+                write_prime95_settings(&dir, setup, threads)?;
                 // Prime95 takes `-W` literally: a quotation mark in it is part of the folder name, the folder is then not
                 // found, and it falls back to the settings in its own folder (which is how it used every core of the
                 // machine and reported nothing). So the path goes in without quotes; a path with a space has to be given
@@ -289,6 +311,7 @@ impl Stress {
                         failures.push(Failure {
                             text,
                             process_gone: false,
+                            exit_code: None,
                         });
                     }
                 }
@@ -300,6 +323,7 @@ impl Stress {
                         failures.push(Failure {
                             text,
                             process_gone: false,
+                            exit_code: None,
                         });
                     }
                 }
@@ -316,9 +340,49 @@ impl Stress {
                         .map_or("?".to_string(), |c| c.to_string())
                 ),
                 process_gone: true,
+                exit_code: self.child.exit_code(),
             });
         }
         failures
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Prime95 30.8 takes the instruction sets from local.txt, 30.19 from prime.txt: both have to name the chosen one.
+    #[test]
+    fn both_settings_files_of_prime95_name_the_chosen_instruction_set() {
+        let dir = std::env::temp_dir().join(format!("pbo-p95-settings-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for (mode, switches) in [
+            (Prime95Mode::Sse, [0, 0, 0, 0]),
+            (Prime95Mode::Avx, [1, 0, 0, 0]),
+            (Prime95Mode::Avx2, [1, 1, 1, 0]),
+            (Prime95Mode::Avx512, [1, 1, 1, 1]),
+        ] {
+            let setup = Setup {
+                kind: EngineKind::Prime95,
+                exe: PathBuf::new(),
+                fft: FftPreset::Smallest,
+                mode,
+                seconds_per_test: 60,
+                yc_set: engine::YcSet::default(),
+                yc_tests: None,
+                yc_memory_mb: None,
+                transient: None,
+            };
+            write_prime95_settings(&dir, &setup, 1).unwrap();
+            for file in ["prime.txt", "local.txt"] {
+                let text = fs::read_to_string(dir.join(file)).unwrap();
+                for (name, on) in ["AVX", "AVX2", "FMA3", "AVX512F"].iter().zip(switches) {
+                    let line = format!("CpuSupports{name}={on}");
+                    assert!(text.lines().any(|l| l == line), "{mode:?} {file}: {line}");
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 
@@ -349,6 +413,7 @@ mod real_engine {
             yc_set: engine::YcSet::default(),
             yc_tests: None,
             yc_memory_mb: None,
+            transient: None,
         };
         let mut stress = Stress::start(&setup, &work_root, 7, &[logical]).expect("start");
         let results = work_root.join("core7").join("results.txt");
@@ -417,6 +482,7 @@ mod real_engine {
                 yc_set: engine::YcSet::FastDiscovery,
                 yc_tests: None,
                 yc_memory_mb: None,
+                transient: None,
             };
             let mut stress = Stress::start(&setup, &work_root, 7, &[logical]).expect("start");
             // It has to be running, and quiet, for a while first.
@@ -467,6 +533,7 @@ mod real_engine {
             yc_set: engine::YcSet::FastDiscovery,
             yc_tests: None,
             yc_memory_mb: None,
+            transient: None,
         };
         let mut stress = Stress::start(&setup, &work_root, 7, &[logical]).expect("start");
         let log = work_root
@@ -515,6 +582,7 @@ mod real_engine {
             yc_set: engine::YcSet::default(),
             yc_tests: None,
             yc_memory_mb: None,
+            transient: None,
         };
         let mut stress = Stress::start(&setup, &work_root, 7, &logical_list).expect("start");
         let began = Instant::now();
@@ -557,5 +625,78 @@ mod real_engine {
             "first report after {after:?}: {}",
             text.lines().last().unwrap_or("")
         );
+    }
+
+    /// Every load of Auto's three steps, with the real test programs, the way Auto starts them: each has to keep its one processor
+    /// busy and to report no failure. Needs both programs (`PBO_ENGINES`), no rights, and writes nothing to the processor.
+    #[test]
+    #[ignore]
+    fn every_load_of_auto_runs_on_one_processor() {
+        use pbo_core::campaign::profile_name_for_phase;
+        let (Some(prime95), Some(ycruncher)) = (find_prime95(), find_ycruncher(3)) else {
+            panic!("both test programs are needed");
+        };
+        let logical = pbo_os::logical_processors() - 1;
+        let work_root = std::env::temp_dir().join(format!("pbo-auto-loads-{}", std::process::id()));
+        let mut cases = Vec::new();
+        for phase in 1..=2 {
+            for leg in pbo_core::profiles::by_id(profile_name_for_phase(phase))
+                .unwrap()
+                .legs
+            {
+                cases.push((phase, leg.engine, leg.mode, leg.fft, false));
+            }
+        }
+        // The proof, until every part of the range has been there with every instruction set.
+        for round in 0..pbo_core::proof::PARTS.len() as u32 {
+            for load in pbo_core::proof::loads(round) {
+                let case = (3, load.engine, load.mode, load.fft, load.light);
+                if !cases.contains(&case) {
+                    cases.push(case);
+                }
+            }
+        }
+        {
+            for (phase, engine_of, mode, fft, light) in cases {
+                let kind = match engine_of {
+                    pbo_core::profiles::Engine::Prime95 => EngineKind::Prime95,
+                    pbo_core::profiles::Engine::YCruncher => EngineKind::YCruncher,
+                };
+                let setup = Setup {
+                    kind,
+                    exe: match kind {
+                        EngineKind::Prime95 => prime95.clone(),
+                        EngineKind::YCruncher if light => find_ycruncher_light(&ycruncher),
+                        EngineKind::YCruncher => ycruncher.clone(),
+                    },
+                    fft,
+                    mode,
+                    seconds_per_test: 60,
+                    yc_set: engine::YcSet::default(),
+                    yc_tests: None,
+                    yc_memory_mb: None,
+                    transient: None,
+                };
+                let case = format!(
+                    "step {phase}: {}{} {mode:?} {fft:?}",
+                    kind.name(),
+                    if light { " (plain)" } else { "" }
+                );
+                let mut stress = Stress::start(&setup, &work_root, 7, &[logical]).expect(&case);
+                // The first seconds go into starting up; what counts is what comes after.
+                std::thread::sleep(Duration::from_secs(4));
+                let (began, before) = (Instant::now(), stress.cpu_time());
+                std::thread::sleep(Duration::from_secs(5));
+                let load =
+                    (stress.cpu_time() - before).as_secs_f64() / began.elapsed().as_secs_f64();
+                let failures = stress.poll();
+                stress.stop();
+                drop(stress);
+                eprintln!("{case}: {:.0} % of the processor", load * 100.0);
+                assert!(failures.is_empty(), "{case}: {failures:?}");
+                assert!(load > 0.5, "{case}: only {:.0} %", load * 100.0);
+            }
+        }
+        let _ = fs::remove_dir_all(&work_root);
     }
 }

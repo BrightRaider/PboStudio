@@ -55,6 +55,10 @@ pub struct Options {
     pub yc_tests: Option<Vec<String>>,
     /// The memory y-cruncher's stress test gets for each logical processor, in MiB; none: 64.
     pub yc_memory_mb: Option<u32>,
+    /// The other cores at 0 while one is tested; none: a search does it and a test does not.
+    pub isolate: Option<bool>,
+    /// A restore point of Windows before values are changed.
+    pub restore_point: bool,
 }
 
 pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
@@ -80,6 +84,8 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
         wait: crate::autorun::DEFAULT_COUNTDOWN_SECONDS,
         yc_tests: None,
         yc_memory_mb: None,
+        isolate: None,
+        restore_point: true,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -140,6 +146,9 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                     .filter(|n| *n <= 3600)
                     .ok_or("--pause takes a number of seconds, up to 3600")?;
             }
+            "--no-restore-point" => o.restore_point = false,
+            "--isolate" => o.isolate = Some(true),
+            "--together" => o.isolate = Some(false),
             "--continue" => o.continue_auto = true,
             "--wait" => {
                 o.wait = value("--wait")?
@@ -178,7 +187,9 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
             "--guardband" => {
                 o.guardband = value("--guardband")?
                     .parse()
-                    .map_err(|_| "--guardband takes a number")?
+                    .ok()
+                    .filter(|n| (0..=10).contains(n))
+                    .ok_or("--guardband takes a number from 0 to 10")?
             }
             "--fine" => o.mode = Mode::Fine,
             "--step" => {
@@ -246,6 +257,44 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
+/// Why something could not be done, for whoever asked: the console, and the window or the helper, which have none.
+fn problem(events: &Option<std::sync::mpsc::Sender<Event>>, text: &str) {
+    eprintln!("{text}");
+    if let Some(tx) = events {
+        let _ = tx.send(Event::Line(text.to_string()));
+    }
+}
+
+/// A run for someone who watches it through a channel (the window, the helper): a search or a test, and at the end
+/// `Event::Finished`, whatever happens. A fault in the program itself ends the run and says so; without this the thread was
+/// simply gone and the window showed a run that never ended.
+pub fn work(o: &Options, tune: bool, tx: std::sync::mpsc::Sender<Event>) {
+    let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if tune {
+            tune_with(o, Some(tx.clone()))
+        } else {
+            run_with(o, Some(tx.clone()))
+        }
+    }))
+    .unwrap_or_else(|_| {
+        // Dropping what the run held has stopped the engine and put the value back.
+        problem(
+            &Some(tx.clone()),
+            "The run ended because of a fault in the program. The test program was stopped and the value put back; please report this with `pbo report`.",
+        );
+        1
+    });
+    let _ = tx.send(Event::Finished(code));
+}
+
+/// Opens the processor, for a run that may be watched.
+fn open_for_run(events: &Option<std::sync::mpsc::Sender<Event>>) -> Result<Machine, i32> {
+    Machine::open().map_err(|e| {
+        problem(events, &e);
+        1
+    })
+}
+
 pub(crate) fn open_machine() -> Result<Machine, i32> {
     Machine::open().map_err(|e| {
         eprintln!("{e}");
@@ -282,6 +331,10 @@ fn start_session<'a>(
     start_session_with(machine, store, o, events, true)
 }
 
+/// What is said when another PboStudio is at work on the processor.
+pub(crate) const ALREADY_TESTING: &str =
+    "another PboStudio is testing or changing values right now; wait for it, or stop it there";
+
 /// A session; `needs_engine` false for what tests nothing (`pbo resume`): putting the proven values back after a crash must
 /// not depend on a test program being where it was.
 fn start_session_with<'a>(
@@ -291,6 +344,8 @@ fn start_session_with<'a>(
     events: Option<std::sync::mpsc::Sender<Event>>,
     needs_engine: bool,
 ) -> Result<Session<'a>, String> {
+    // One at a time: a second run, in another window or from the logon task, would change the values under the first.
+    let lock = os::RunLock::acquire().ok_or(ALREADY_TESTING)?;
     let mut setup = match session::default_setup(machine, o.engine) {
         Ok(s) => s,
         Err(_) if !needs_engine => session::no_engine_setup(),
@@ -315,11 +370,15 @@ fn start_session_with<'a>(
         leg.yc_set = o.yc_set;
         leg.yc_tests = o.yc_tests.clone();
         leg.yc_memory_mb = o.yc_memory_mb;
+        if step.light {
+            leg.exe = crate::stress::find_ycruncher_light(&leg.exe);
+        }
+        leg.transient = step.game.then_some(pbo_core::transient::Transient::Game);
         extra.push(leg);
     }
     let run_id = dailylog::new_run_id();
     let bios = os::bios_version().unwrap_or_default();
-    let set_aside = store.set_aside_if_bios_changed(&bios);
+    let set_aside = store.set_aside_if_changed(&bios, &machine.brand);
     let margins = machine.read_margins().unwrap_or_default();
     let header = Session::header(machine, &bios, &margins);
     let log = DailyLog::open(
@@ -331,13 +390,14 @@ fn start_session_with<'a>(
     .map_err(|e| format!("log: {e}"))?;
     println!("Log: {}", log.path.display());
     let mut s = Session::new(machine, store, log, setup, run_id, o.smt);
+    s.lock = Some(lock);
     s.extra_legs = extra;
     s.transient = o.transient;
     s.bios = bios;
     s.events = events;
     if let Some((old, new)) = set_aside {
         s.say(&format!(
-            "The BIOS changed from {old} to {new} since the values were learned: what was learned is set aside (kept in runs\\core_knowledge.bios-*.json) and the cores are measured again."
+            "The BIOS or the processor changed since the values were learned ({old}, now {new}): what was learned is set aside (kept in runs\\core_knowledge.bios-*.json) and the cores are measured again."
         ));
     }
     Ok(s)
@@ -360,7 +420,7 @@ pub fn run(args: &[String]) -> i32 {
 
 /// [`run`] for a caller that already has its options, with an optional channel the progress is sent to.
 pub fn run_with(o: &Options, events: Option<std::sync::mpsc::Sender<Event>>) -> i32 {
-    let machine = match open_machine() {
+    let machine = match open_for_run(&events) {
         Ok(m) => m,
         Err(c) => return c,
     };
@@ -368,28 +428,47 @@ pub fn run_with(o: &Options, events: Option<std::sync::mpsc::Sender<Event>>) -> 
     let cores = match chosen_cores(&machine, &o.cores) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{e}");
+            problem(&events, &e);
             return 2;
         }
     };
-    let mut session = match start_session(&machine, &store, o, events) {
+    let mut session = match start_session(&machine, &store, o, events.clone()) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{e}");
+            problem(&events, &e);
             return 1;
         }
     };
-    report_interrupted(&mut session);
+    let own = report_interrupted(&mut session);
+    if let Some(own) = &own {
+        put_back(&mut session, o.guardband, own);
+    }
+    let isolate = o.isolate.unwrap_or(false);
+    if isolate {
+        if let Err(e) = write_path_ok(&machine) {
+            problem(&events, &e);
+            return 1;
+        }
+        if o.restore_point {
+            crate::around::restore_point(&store, |line| session.say(line));
+        }
+    }
+    let mut parking = crate::parking::Parking::new(&machine, session.baseline.clone(), isolate);
 
     session.say(&format!(
-        "Testing cores {:?} at the values they hold, {} each, with {}. Nothing is changed on the processor.",
+        "Testing cores {:?} at the values they hold, {} each, with {}. {}",
         cores,
         if o.seconds == 0 {
             "one run through the work list".to_string()
         } else {
             format!("{} s", o.seconds)
         },
-        session.engine_kind().name()
+        session.engine_kind().name(),
+        if isolate {
+            "The other cores are at 0 meanwhile and get their values back."
+        } else {
+            "Nothing is changed on the processor."
+        }
     ));
     let mut failed = 0;
     let mut cancelled = false;
@@ -405,12 +484,29 @@ pub fn run_with(o: &Options, events: Option<std::sync::mpsc::Sender<Event>>) -> 
             session.say(&format!("order of the cores: {in_order:?}"));
         }
         for core in &in_order {
+            // With pairs a core comes round many times in one round: one that has failed is not asked again.
+            if policy.skips(*core) {
+                continue;
+            }
             if tested_one {
                 rest_between(&mut session, o.pause);
             }
             tested_one = true;
             let core = *core;
-            let held = match machine.read_margin(core) {
+            let held = if isolate {
+                // The core itself may have been parked while another was tested.
+                let parked = parking.only(core);
+                if parked > 0 {
+                    session.say(&format!("{parked} core(s) could not be put at 0"));
+                }
+                match parking.value(core) {
+                    Some(own) => machine.set_margin(core, own),
+                    None => machine.read_margin(core),
+                }
+            } else {
+                machine.read_margin(core)
+            };
+            let held = match held {
                 Ok(m) => m,
                 Err(e) => {
                     session.say(&format!("core {core}: cannot read its value ({e})"));
@@ -418,6 +514,7 @@ pub fn run_with(o: &Options, events: Option<std::sync::mpsc::Sender<Event>>) -> 
                     continue;
                 }
             };
+            session.held = parking.during(core, held);
             let outcome = session.test_core(core, held, o.seconds);
             if !record(&mut session, core, held, &outcome) {
                 failed += 1;
@@ -444,6 +541,8 @@ pub fn run_with(o: &Options, events: Option<std::sync::mpsc::Sender<Event>>) -> 
             break;
         }
     }
+    // The values are back before the file that would say how to put them back is gone.
+    drop(parking);
     session.store.clear_run_state();
     session.save_knowledge();
     if o.notify && !cancelled && !stopped {
@@ -516,27 +615,56 @@ fn record(session: &mut Session, core: usize, margin: i32, outcome: &Outcome) ->
 // ── Recovery after an interrupted run ────────────────────────────────
 
 /// If the last run did not end: a crash when the computer started again since, a closed window otherwise. A crash is
-/// written into the memory against the value that was running; a closed window is not (invariant I9).
-fn report_interrupted(session: &mut Session) {
-    let Some(state) = session.store.read_run_state() else {
-        return;
-    };
+/// written into the memory against the value that was running; a closed window is not (invariant I9). Gives back what each core was
+/// holding for itself when the program was only closed, and nothing after a restart.
+fn report_interrupted(session: &mut Session) -> Option<Vec<i32>> {
+    let state = session.store.read_run_state()?;
     let written = session.store.run_state_written();
     let started = store::now_unix() - (os::uptime_ms() / 1000) as i64;
+    let in_order = || {
+        let since = pbo_core::whea::iso_from_epoch(written.unwrap_or(0));
+        let unexpected = crate::eventlog::unexpected_shutdowns(&since);
+        interrupted::shut_down_in_order(
+            crate::eventlog::first_orderly_shutdown(&since).as_deref(),
+            unexpected.first().map(|e| e.time.as_str()),
+        )
+    };
     match interrupted::system_restarted(written, started) {
+        Some(true) if in_order() => {
+            session.say(&format!(
+                "The last run (started {}) did not end: Windows was shut down or restarted in the middle of it, and not by a crash. Nothing is held against core {}.",
+                state.started_utc, state.core
+            ));
+        }
         Some(true) => {
             session.say(&format!(
-                "The last run (started {}) did not end and the computer has restarted since: core {} crashed at {}.",
+                "The last run (started {}) did not end and the computer has restarted since, while core {} was tested at {}.",
                 state.started_utc, state.core, state.margin
             ));
-            knowledge::record_failure(&mut session.knowledge, state.core, state.margin);
-            session.save_knowledge();
             // Windows writes the fatal checks of one crash together, one for each processor that reported: all of
             // them are said, with the core each names, and whether the core that was under test is among them.
-            let crash = pbo_core::whea::crashes(&crate::eventlog::fatal(50), 120)
+            let mut crash = pbo_core::whea::crashes(&crate::eventlog::fatal(50), 120)
                 .pop()
                 .unwrap_or_default();
+            // One from before this test has nothing to do with it.
+            let began = pbo_core::whea::iso_from_epoch(written.unwrap_or(0));
+            crash.retain(|e| e.time > began);
+            let named: Vec<usize> = {
+                let names = session.names();
+                crash.iter().filter_map(|e| names.core_of(e)).collect()
+            };
+            let blamed = interrupted::blame_for_crash(
+                state.core as usize,
+                state.margin,
+                &state.held,
+                &named,
+            );
+            for (core, value) in &blamed {
+                knowledge::record_failure(&mut session.knowledge, *core as u32, *value);
+            }
+            session.save_knowledge();
             if let Some(first) = crash.first() {
+                crate::daily::dealt_with(session.store, &crash[crash.len() - 1].time);
                 let names = session.names();
                 let named: Vec<String> = crash.iter().map(|e| names.describe(e)).collect();
                 let among = crash
@@ -555,6 +683,9 @@ fn report_interrupted(session: &mut Session) {
                     }
                 ));
             }
+            for (core, value) in &blamed {
+                session.say(&format!("core {core:2}: {value} is remembered as failed."));
+            }
         }
         Some(false) => {
             session.say(&format!(
@@ -565,6 +696,22 @@ fn report_interrupted(session: &mut Session) {
         None => {}
     }
     session.store.clear_run_state();
+    if interrupted::system_restarted(written, started) != Some(false) {
+        return None;
+    }
+    // What is still on a core from that run goes; a value that somebody has set since then stays.
+    let now = session.machine.read_margins().unwrap_or_default();
+    Some(interrupted::own_values(&now, &state.held, &state.baseline))
+}
+
+/// A new run starts after one that was only closed: what that one left on the cores is not what they are to hold.
+fn put_back(session: &mut Session, guardband: i32, own: &[i32]) {
+    let now = session.machine.read_margins().unwrap_or_default();
+    if now != own {
+        session.say("The values of that run are still on the cores; each gets its own back first.");
+        restore_proven(session, guardband, Some(own));
+    }
+    session.baseline = session.machine.read_margins().unwrap_or(now);
 }
 
 /// The headroom every core keeps on this processor: the search, the campaign, the estimate and the way back after a crash all
@@ -574,22 +721,21 @@ pub(crate) fn headroom(machine: &Machine, guardband: i32) -> tuner::Headroom {
     tuner::Headroom::new(guardband, preferred.into_iter().map(|c| c as u32))
 }
 
-/// After a crash: every core gets its proven value back before anything else happens. The core that crashed is
-/// taken back above its failure, with headroom.
-fn restore_proven(session: &mut Session, guardband: i32) {
+/// After a run that was cut off: every core gets back what it is to hold before anything else happens. The core that crashed is
+/// taken back above its failure, with headroom. `own` is what each core held for itself, when the program was only closed.
+fn restore_proven(session: &mut Session, guardband: i32, own: Option<&[i32]>) {
     let (_, shallowest) = session.machine.allowed_range();
     let chip_limit = session.machine.allowed_range().0;
     let headroom = headroom(session.machine, guardband);
     for core in 0..session.machine.cores {
         let guardband = headroom.of(core as u32);
-        let k = session.knowledge.get(&(core as u32)).copied();
-        let target = match k {
-            Some(k) if k.worst_failed.is_some() => {
-                Some(campaign::back_off_to(&k, chip_limit, guardband))
-            }
-            Some(k) => k.best_passed.map(|p| tuner::apply_guardband(p, guardband)),
-            None => None,
-        };
+        let target = campaign::value_to_put_back(
+            session.knowledge.get(&(core as u32)),
+            own.and_then(|o| o.get(core).copied()),
+            own.is_none(),
+            chip_limit,
+            guardband,
+        );
         if let Some(t) = target {
             let t = t.min(shallowest);
             match session.machine.set_margin(core, t) {
@@ -644,6 +790,7 @@ impl Drop for Safe<'_> {
 struct TuneRig<'s, 'a> {
     session: &'s mut Session<'a>,
     machine: &'a Machine,
+    parking: &'s crate::parking::Parking<'a>,
     seconds: u64,
     /// What the last test said, for `record`.
     last: Option<Outcome>,
@@ -655,6 +802,7 @@ impl Rig for TuneRig<'_, '_> {
     }
 
     fn test(&mut self, core: usize, margin: i32) -> TestResult {
+        self.session.held = self.parking.during(core, margin);
         let outcome = self.session.test_core(core, margin, self.seconds);
         let result = match &outcome {
             Outcome::Passed { .. } => TestResult::Pass,
@@ -670,6 +818,11 @@ impl Rig for TuneRig<'_, '_> {
         if let Some(outcome) = self.last.take() {
             record(self.session, core, margin, &outcome);
         }
+        self.session.save_knowledge();
+    }
+
+    fn refused(&mut self, core: usize, margin: i32) {
+        knowledge::record_failure(&mut self.session.knowledge, core as u32, margin);
         self.session.save_knowledge();
     }
 
@@ -703,41 +856,56 @@ pub fn tune(args: &[String]) -> i32 {
 }
 
 pub fn tune_with(o: &Options, events: Option<std::sync::mpsc::Sender<Event>>) -> i32 {
-    let machine = match open_machine() {
+    let machine = match open_for_run(&events) {
         Ok(m) => m,
         Err(c) => return c,
     };
     if !machine.family.curve_optimizer {
-        eprintln!(
-            "{} has no Curve Optimizer: there is nothing to tune.",
-            machine.family.name
+        problem(
+            &events,
+            &format!(
+                "{} has no Curve Optimizer: there is nothing to tune.",
+                machine.family.name
+            ),
         );
         return 1;
     }
     if let Err(e) = write_path_ok(&machine) {
-        eprintln!("{e}");
+        problem(&events, &e);
         return 1;
     }
     let store = Store::beside_program();
     let cores = match chosen_cores(&machine, &o.cores) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{e}");
+            problem(&events, &e);
             return 2;
         }
     };
-    let mut session = match start_session(&machine, &store, o, events) {
+    let mut session = match start_session(&machine, &store, o, events.clone()) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{e}");
+            problem(&events, &e);
             return 1;
         }
     };
-    report_interrupted(&mut session);
+    let own = report_interrupted(&mut session);
+    if let Some(own) = &own {
+        put_back(&mut session, o.guardband, own);
+    }
+
+    if o.restore_point {
+        crate::around::restore_point(&store, |line| session.say(line));
+    }
 
     let (deepest, shallowest) = machine.allowed_range();
     let model_limit = machine.family.start_depth;
     let held_now = machine.read_margins().unwrap_or_default();
+    let isolate = o.isolate.unwrap_or(true);
+    let mut parking = crate::parking::Parking::new(&machine, held_now.clone(), isolate);
+    if isolate {
+        session.say("While a core is searched the others are at 0, so that an error can only be its own; they get their values back.");
+    }
     let preferred = machine.preferred_cores();
     let headroom = headroom(&machine, o.guardband);
     if !preferred.is_empty() {
@@ -759,7 +927,10 @@ pub fn tune_with(o: &Options, events: Option<std::sync::mpsc::Sender<Event>>) ->
     let mut failed = 0;
     let mut results: BTreeMap<usize, i32> = BTreeMap::new();
     let mut tested_one = false;
-    let cores = pbo_core::order::arrange(o.order, &cores, order_seed());
+    let mut cores = pbo_core::order::arrange(o.order, &cores, order_seed());
+    // A search visits a core once: pairs hand the load around, and searching a core again finds what is known.
+    let mut seen = std::collections::BTreeSet::new();
+    cores.retain(|c| seen.insert(*c));
     if o.order != pbo_core::order::CoreOrder::Sequential {
         session.say(&format!("order of the cores: {cores:?}"));
     }
@@ -768,6 +939,13 @@ pub fn tune_with(o: &Options, events: Option<std::sync::mpsc::Sender<Event>>) ->
             rest_between(&mut session, o.pause);
         }
         tested_one = true;
+        let own = parking
+            .value(core)
+            .unwrap_or_else(|| machine.read_margin(core).unwrap_or(0));
+        let parked = parking.only(core);
+        if parked > 0 {
+            session.say(&format!("{parked} core(s) could not be put at 0"));
+        }
         let proven = session
             .knowledge
             .get(&(core as u32))
@@ -794,12 +972,13 @@ pub fn tune_with(o: &Options, events: Option<std::sync::mpsc::Sender<Event>>) ->
             suggested_start: o.start.map(|n| -(n as i32)).unwrap_or_else(|| {
                 pbo_core::families::suggested_start(&machine.family, machine.x3d)
             }),
-            held_now: machine.read_margin(core).unwrap_or(0),
+            held_now: own,
         };
         let found = {
             let mut rig = TuneRig {
                 session: &mut session,
                 machine: &machine,
+                parking: &parking,
                 seconds: o.seconds,
                 last: None,
             };
@@ -815,6 +994,10 @@ pub fn tune_with(o: &Options, events: Option<std::sync::mpsc::Sender<Event>>) ->
                 Ok(held) if held == value => {
                     session.say(&format!("core {core:2}: locked at {value}"));
                     results.insert(core, value);
+                    parking.settle(core, value);
+                    if let Some(own) = session.baseline.get_mut(core) {
+                        *own = value;
+                    }
                     safe.armed = false;
                 }
                 Ok(held) => {
@@ -835,12 +1018,17 @@ pub fn tune_with(o: &Options, events: Option<std::sync::mpsc::Sender<Event>>) ->
                     safe.value
                 ));
                 if os::cancelled() {
+                    parking.settle(core, safe.value);
                     drop(safe);
                     break;
                 }
             }
         }
+        if safe.armed {
+            parking.settle(core, safe.value);
+        }
     }
+    drop(parking);
     session.store.clear_run_state();
     session.save_knowledge();
     let list: Vec<String> = results.iter().map(|(c, v)| format!("{c}:{v}")).collect();
@@ -896,7 +1084,7 @@ pub fn resume(args: &[String]) -> i32 {
         }
     };
     let had_state = session.store.read_run_state().is_some();
-    report_interrupted(&mut session);
+    let own = report_interrupted(&mut session);
     if let Err(e) = write_path_ok(&machine) {
         session.say(&format!("not restoring values: {e}"));
         return 1;
@@ -907,7 +1095,7 @@ pub fn resume(args: &[String]) -> i32 {
     ));
     if had_state {
         // A run was cut off: what it left is not to be trusted, the proven values are.
-        restore_proven(&mut session, o.guardband);
+        restore_proven(&mut session, o.guardband, own.as_deref());
         if o.continue_auto {
             // The proven values are back; Auto carries on by itself after a countdown that can be cancelled.
             drop(session);
@@ -965,6 +1153,10 @@ pub fn set(args: &[String]) -> i32 {
         eprintln!("usage: pbo set CORE VALUE   (for example: pbo set 4 -28)");
         return 2;
     };
+    let Some(_lock) = os::RunLock::acquire() else {
+        eprintln!("{ALREADY_TESTING}");
+        return 1;
+    };
     let machine = match open_machine() {
         Ok(m) => m,
         Err(c) => return c,
@@ -1002,6 +1194,10 @@ pub fn apply() -> i32 {
     let store = Store::beside_program();
     let Some((cpu, margins)) = store.load_saved_profile() else {
         eprintln!("There is no saved profile (runs/co_saved.json).");
+        return 1;
+    };
+    let Some(_lock) = os::RunLock::acquire() else {
+        eprintln!("{ALREADY_TESTING}");
         return 1;
     };
     let machine = match open_machine() {
@@ -1049,6 +1245,8 @@ pub fn apply() -> i32 {
             }
         }
     }
+    // A crash later on is judged by what the cores held then.
+    crate::daily::keep_values(&store, &machine.read_margins().unwrap_or_default());
     if bad == 0 {
         0
     } else {
@@ -1063,6 +1261,31 @@ pub const TASK_NAME: &str = "PboStudioResume";
 /// The task scheduler, by its full path in the system folder and with a limit on the wait.
 fn schtasks(args: &[&str]) -> Option<os::system::Output> {
     os::system::run("schtasks.exe", args, std::time::Duration::from_secs(30))
+}
+
+/// Whether a program without rights could not replace the file `exe`: it lies in one of the folders Windows keeps for
+/// administrators. Anywhere else (the desktop, the downloads, a folder of one's own) it usually could.
+fn is_protected(exe: &std::path::Path, folders: &[std::path::PathBuf]) -> bool {
+    let lower = |p: &std::path::Path| p.to_string_lossy().to_lowercase().replace('/', "\\");
+    let exe = lower(exe);
+    folders.iter().any(|f| {
+        let folder = format!("{}\\", lower(f).trim_end_matches("\\"));
+        folder.len() > 1 && exe.starts_with(&folder)
+    })
+}
+
+pub(crate) fn in_protected_folder() -> bool {
+    let folders: Vec<std::path::PathBuf> = [
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "SystemRoot",
+    ]
+    .iter()
+    .filter_map(std::env::var_os)
+    .map(Into::into)
+    .collect();
+    std::env::current_exe().is_ok_and(|exe| is_protected(&exe, &folders))
 }
 
 /// `pbo autostart on|off|status`: the task that runs `pbo resume` at logon, with the rights the processor registers
@@ -1097,6 +1320,12 @@ pub fn autostart(args: &[String]) -> i32 {
             match out {
                 Some(o) if o.success => {
                     println!("Installed: at logon the program puts the proven values back after a crash, and otherwise applies the saved profile.");
+                    println!("The task \"{TASK_NAME}\" starts this file with full rights: {exe}");
+                    if !in_protected_folder() {
+                        println!(
+                            r"Warning: programs without administrator rights may be able to replace that file, and would get those rights at the next logon. A folder under C:\Program Files prevents that."
+                        );
+                    }
                     if continues {
                         println!("After a crash it also carries Auto on by itself: the window opens and counts a minute down, in which it can be stopped (or with `pbo resume --cancel`), at most {} times in a row.", crate::autorun::MAX_RESUMES_IN_A_ROW);
                     }
@@ -1225,11 +1454,14 @@ impl Options {
             on_error: plan.on_error,
             notify: plan.notify,
             yc_set: plan.yc_set,
-            pause: 0,
+            pause: plan.pause.into(),
             continue_auto: false,
             wait: crate::autorun::DEFAULT_COUNTDOWN_SECONDS,
             yc_tests: None,
             yc_memory_mb: None,
+            isolate: (plan.isolate != (plan.search != pbo_app::plan::Search::Off))
+                .then_some(plan.isolate),
+            restore_point: true,
         }
     }
 }
@@ -1359,13 +1591,22 @@ pub fn estimate_cmd(args: &[String]) -> i32 {
     };
     // From the phase the campaign is on, the one the window's Auto would start: what is already proven is not counted.
     let headroom = headroom(&machine, o.guardband);
-    let next = campaign::recommend(&cores, &held, &knowledge, chip_limit, true, true, &headroom);
     // The steps the window starts from, unless the command line named its own.
     let mode = if rest.iter().any(|a| a == "--fine" || a == "--step") {
         o.mode
     } else {
         intensity.preselected_mode()
     };
+    let next = campaign::recommend(
+        &cores,
+        &held,
+        &knowledge,
+        chip_limit,
+        true,
+        true,
+        &headroom,
+        tuner::step_size(mode),
+    );
     let e = pbo_core::auto::estimate_with(
         intensity,
         mode,
@@ -1393,6 +1634,26 @@ pub fn estimate_cmd(args: &[String]) -> i32 {
         intensity.id()
     );
     0
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::is_protected;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn only_the_folders_of_windows_keep_a_file_from_being_replaced() {
+        let folders = [
+            PathBuf::from(r"C:\Program Files"),
+            PathBuf::from(r"C:\Windows\"),
+        ];
+        let check = |exe: &str| is_protected(Path::new(exe), &folders);
+        assert!(check(r"c:\program files\PboStudio\pbo.exe"));
+        assert!(check(r"C:\Windows\pbo.exe"));
+        assert!(!check(r"C:\Users\me\Desktop\pbo.exe"));
+        // A folder that only begins with the same letters is another folder.
+        assert!(!check(r"C:\Program Files Mine\pbo.exe"));
+    }
 }
 
 #[cfg(test)]
@@ -1459,6 +1720,7 @@ mod plan_tests {
                 ..base.clone()
             },
             Plan {
+                isolate: false,
                 transient: pbo_core::transient::Transient::Off,
                 ..base.clone()
             },
@@ -1471,7 +1733,11 @@ mod plan_tests {
                     engine: Engine::YCruncher,
                     mode: pbo_core::engine::Prime95Mode::Avx2,
                     fft: pbo_core::engine::FftPreset::Smallest,
+                    light: true,
+                    game: true,
                 }],
+                isolate: true,
+                pause: 15,
                 ..base
             },
         ]

@@ -1,6 +1,6 @@
 # PboStudio in Rust — Plan
 
-Status: **umgesetzt und veröffentlicht als 1.2.0** (Tag `rust-v1.2.0`), Stand 2026-11-06. Jede Entscheidung steht als ADR in [`adr/`](adr/).
+Status: **veröffentlicht, zuletzt als 1.2.2** (Tag `rust-v1.2.2`); **1.3.0 als Vorabversion** zum Testen (Tag `rust-v1.3.0`), noch ohne ganzen Auto-Lauf über alle Kerne. Jede Entscheidung steht als ADR in [`adr/`](adr/README.md), mit den Regeln dafür und dem, was vom Code abweicht.
 Die Rust-Fassung ist `1.2.0` (eine EXE, Fenster und Befehlszeile); sie ist an einer 5800X3D geprüft. Was nicht geprüft ist, steht im Changelog. Was fehlt, steht in der Tabelle „Stand der Etappen".
 Für Benutzer: [Anleitung](anleitung.md). Was sich gegenüber 1.x ändert und was nicht geprüft ist: [CHANGELOG.md](CHANGELOG.md).
 Die Rust-Fassung zählt als 1.x weiter (kein 2.0, Entscheidung des Eigentümers); die C#-Linie läuft bis zur Parität

@@ -2,6 +2,61 @@
 
 Kept apart from the root `CHANGELOG.md`: the C# release workflow uses that whole file as its release text, and nothing of the Rust version has been released.
 
+## 1.3.0 — 2026-12-18, pre-release
+
+From a review of the ways a person takes through the program: setup, Auto to its end, a crash and the way back.
+
+### Added
+
+- **One button sets everything up.** At the first start the window shows what is missing (the PawnIO driver, Prime95, y-cruncher) and fetches all of it with *Set everything up*. Once the driver is there the window opens the processor by itself. Until now it said that administrator rights were missing, with an error of the driver and no way on.
+- **The other cores are at 0 while one is searched,** so an error or a crash can only be its own; they get their values back however the run ends. In the proof all values hold together. For a test of one's own it is a choice (`--isolate`).
+- **A stronger proof.** A test of a few minutes gets through a few sizes of Prime95's work list, and it was the same few every time. Now each load takes another part of the range and every round the next one; there is a fifth load in the rhythm of a game; and y-cruncher takes turns between its program for the processor and its plain one, which keeps the clock higher. After six rounds every part has been there with every instruction set. Step 3 takes a quarter longer.
+- **Go on proving,** from the result page or chosen before (*At the end*): round after round until it is stopped or a core fails. The result says how many rounds held.
+- **Crashes in daily use:** when Windows has logged one that names cores with an undervolt, the window says so, with the values they held, and offers to remember them as unstable. Auto then takes those cores back up.
+- **At the end of Auto:** nothing, go on proving, or switch the computer off, with two minutes to stop that. A message to a Discord webhook of one's own, if an address is entered.
+- **The last proven result is kept** and can be set again after a restart (*BIOS list*, *Last result*), or saved as a page. With *On every Windows start* turned on, the proven values take the place of the old ones.
+- **A clock for the whole run** that counts down the longest it can still take, for Auto over all its steps, and which test of how many is running.
+- **A second window says that another PboStudio is testing.** It used to show the test values as if they were yours, with a start button.
+- **A restore point of Windows** before values are changed, at most one a day; it can be turned off.
+- **Memory and BIOS:** memory that runs below its rating (EXPO/XMP off) and a BIOS older than a year are shown.
+- *Advanced* has the pause between two cores, and the other cores at 0.
+- **An agent can use PboStudio** (`pbo mcp`, Model Context Protocol). It can always read: values, readings, what was learned, the log, the hardware errors Windows logged, how far a run is. With the switch **AGENT** at the top right of the window turned on it can do everything a person can do there: start and stop tests and the whole of Auto, set values, change settings, install the test programs. The switch is turned by hand in the window and by nothing else, and is off at every start. ([ADR-0017](adr/0017-steuerung-durch-agenten.md))
+- **What the temperature limit costs, and what to do about it:** when the processor has been at its own limit for 30 seconds, the log names the core and how many MHz it lost, and the window says during the run and with the result that better cooling gives more performance. The run goes on. The limit cannot be read on Zen 4 and 5 so far.
+- **The core rows follow the run:** each shows the value it holds at this moment and where it started, for example "0 → -20", and a core that is done shows what it was locked at.
+- **`pbo licenses`:** the licence of the program and of everything built into it.
+- **A warning about the logon task** when pbo.exe lies in a folder where other programs could replace it: the task starts that file with full rights.
+
+### Changed
+
+- **After a crash Auto goes on only once Windows has been up for three minutes.** Two crashes soon after the start send Windows into its automatic repair.
+- **A crash during a test is held against the core Windows names,** when that one held an undervolt and the core under test is not named.
+- **Auto in the window goes through its three steps by itself.** It used to stop after each one and wait for two clicks, so a run over night stood still after the first. At the end it says whether every core passed the proof, or that it ended early and why.
+
+### Fixed
+
+- **No temperature, power or voltage on most Zen 4 processors** ([#11](https://github.com/BrightRaider/PboStudio/issues/11)). The program knew one version of the table these readings come from, and Zen 4 firmware publishes others. The temperature now comes from the processor's temperature register, which every Zen generation has and which needs no table, as in the library the program builds on. Power, current and core voltage come from the table for the Raphael versions whose first entries the library shows unchanged. The head of the log names the table version and whether the register answers, so a missing reading has its reason in the log. Not yet seen on a Zen 4 processor.
+- **When the window cannot open, it says why** ([#9](https://github.com/BrightRaider/PboStudio/issues/9)). It is drawn with OpenGL from the graphics driver; with a damaged driver the program ended without a word, after the driver's own message. Now a message names the error, says that reinstalling the driver helps, and that the command line works without the window. Not seen with a damaged driver here.
+- **Turning off *On every Windows start*** also stopped Auto from carrying on after a crash, and values kept earlier could still be set by the logon task.
+- **Auto could still end before its last step.** 1.2.2 fixed one cause; this was another. A search in steps of 5 (the one chosen beforehand) knows the edge of a core to within 5 counts, but the campaign looked one count below the failure, took the core for unfinished, searched it again, found the same and gave up; the window repeated the second step. It depends on where a core fails: one that holds down to the limit was not affected. The window, `pbo auto` and a simulation that plays over 20,000 campaigns to their end now run the same code.
+- **After a crash a core could be put back deeper than anything it had held** (with steps of 5: to -26, when -25 had held and -30 had crashed). It is now always the value that held, plus the headroom.
+- **After a crash at the first value of a core** the search went on one count above the failure; it goes on a whole step above, as it does without a crash.
+- **A core that fails without any undervolt** (memory, cooling) ended the search with a fault in the program, and the window showed a run that never ended. The search now ends at 0, and a run that breaks off for whatever reason is shown as over.
+- **"Start at" had no effect in Auto** for a core at 0: the first step proves the 0, and the search then began there.
+- **Auto needs y-cruncher as well as Prime95** and says so before it starts; with Prime95 alone it ended without a word. Why a run could not start is now shown in the window.
+- **A test program that cannot start** (a missing library, no access) no longer counts as a failure of the core.
+- **Windows restarting in the middle of a test** (an update over night) counted as a crash of the core under test. Windows logs an orderly shutdown; with one on record nothing is held against the core.
+- **What was learned is tied to the processor as well as to the BIOS.** With a new processor on the same board, or the folder copied to another machine, the old values would have been written to it after a crash.
+- **"Keep these values for logon"** on the result page saved the values but did not make the logon task, so nothing ever set them. It does both now, and turning on *On every Windows start* no longer switches off carrying on after a crash.
+- **One run at a time:** a second window, a command or the logon task could change the values under a running test.
+- Under a run, Ctrl+S, *Test the write path*, the choice of cores and *Load* for a plan could still change values or the next step.
+- The core order *Pairs* searched every core many times over, and went on testing a core that had already failed in the same round.
+- Closing the console the window was started from ended a run without putting the value back.
+- An empty answer of the processor was read as "holds 0".
+- A step of one's own is no longer shown as *Fine*.
+- A depth the board does not accept is remembered, so it is not asked for again. A write that has no effect ends the search of that core instead of being tested.
+- `pbo auto` returns an error code when it ends without its proof, and names the options it does not use.
+- **With Prime95 30.8, SSE and AVX were not what ran.** That version takes the instruction sets from `local.txt`, which the program did not write, so every choice ran as FMA3, and the proof at the end of Auto was the same load three times. The program now writes both files; an existing 30.8 can stay. Measured on a 5800X3D with 30.8 and 30.19. 1.2.1 and later install 30.19, which was not affected.
+
 ## 1.2.2 — 2026-12-16
 
 ### Fixed

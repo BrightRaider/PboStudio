@@ -14,7 +14,7 @@ impl App {
         let editable = Controls::of(&self.state).can_edit_plan;
         let pending = self.edit.len();
         let busy = self.setup_busy.is_some();
-        let logon = self.logon_task;
+        let logon = self.logon_task && self.logon_profile;
         let have_cores = self.info.is_some();
         let mut apply = false;
         let mut all_deep = false;
@@ -86,9 +86,18 @@ impl App {
                 }
                 let mut on = logon;
                 if w::checkbox(ui_, dark, &mut on, t(Key::EveryStart))
-                    .on_hover_text(t(Key::EveryStartHint))
+                    .on_hover_text(if crate::commands::in_protected_folder() {
+                        t(Key::EveryStartHint).to_string()
+                    } else {
+                        format!(
+                            "{}\n\n{}",
+                            t(Key::EveryStartHint),
+                            t(Key::LogonFolderWarning)
+                        )
+                    })
                     .changed()
                     && !busy
+                    && editable
                 {
                     every_start = Some(on);
                 }

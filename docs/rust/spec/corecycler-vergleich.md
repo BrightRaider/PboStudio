@@ -1,6 +1,6 @@
 # Vergleich mit CoreCycler
 
-Stand 2026-11-08 (am Code nachgeprüft), gegen die Voreinstellungsdatei des öffentlichen Projekts (63 Einstellungen in zehn Abschnitten) und gegen
+Stand 2026-12-16 (am Code nachgeprüft, gegen CoreCycler 0.11.0.3 und die Entscheidung in [ADR-0018](../adr/0018-was-die-rust-fassung-koennen-muss.md)), gegen die Voreinstellungsdatei des öffentlichen Projekts (63 Einstellungen in zehn Abschnitten) und gegen
 die C#-Fassung 1.1.3. „da" heißt: im Rust-Fenster oder in der Befehlszeile vorhanden. Es ist kein Code übernommen; verglichen
 wurde, was ein Werkzeug dieser Art können muss.
 
@@ -27,12 +27,14 @@ Verhalten bei einem Fehler, Ton).
 | y-cruncher: Algorithmen | da als Wahl zwischen zwei Listen: die fünf für den Curve Optimizer (Voreinstellung) und die drei der Schnellsuche. Gestartet wie bei CoreCycler aus einer Einstellungsdatei (`LogicalCores`, 64 MiB je Thread), denn nur so läuft es auf dem einen Kern mit einem Thread |
 | Automatische Anpassung des Curve Optimizers bei Fehler | da, als Suche je Kern, **in beide Richtungen** (ein zu tiefer Wert wird wieder hinaufgesucht) |
 | Startwerte, Schrittweite, Wiederholung des Kerns nach Fehler | da: Schritt 1 bis 6 (vorausgewählt nach Gründlichkeit), Startwert wählbar (vorausgewählt nach Prozessor: −20 bei X3D, sonst −15), Sicherheitsabstand 1 bis 5 (zwei Schritte mehr für die Kerne, die der Prozessor bevorzugt); die Suche prüft jeden Wert |
-| Weitermachen nach einem Absturz | da: Aufgabe bei der Anmeldung und ein Knopf; der Absturz wird dem Kern angelastet, der unter Test stand |
+| Weitermachen nach einem Absturz | da: Aufgabe bei der Anmeldung und ein Knopf; der Absturz wird dem Kern angelastet, den Windows nennt, sonst dem getesteten |
 | Protokolldatei | da (ein Protokoll je Tag, endet um 06:00) |
-| Pause zwischen den Kernen (`delayBetweenCores`) | da: `--pause N` Sekunden Ruhe zwischen zwei Kernen, damit der nächste kühl startet |
+| Andere Kerne während des Tests | **darüber hinaus:** in Suche und Prüfung stehen sie auf 0, damit ein Fehler nur vom getesteten Kern kommt; CoreCycler lässt sie auf ihren Werten |
+| Wiederherstellungspunkt vor der Automatik | da, höchstens einer am Tag, abschaltbar |
+| Pause zwischen den Kernen (`delayBetweenCores`) | da: im Reiter *Erweitert* und `--pause N` Sekunden Ruhe zwischen zwei Kernen, damit der nächste kühl startet |
 | y-cruncher: freie Liste der Tests, Speicher | da: `--yc-tests A,B,C` (die Namen von y-cruncher, geprüft) und `--yc-memory MB` je logischem Prozessor |
 | Ohne Fenster laufen lassen | da: `pbo auto` fährt die drei Phasen von Auto auf der Befehlszeile, eine nach der anderen, bis die Kampagne fertig ist |
-| Weitermachen nach einem Absturz **von allein** | da, auf Wunsch: `pbo autostart on --continue` (oder im Fenster, Feineinstellung, *Nach Absturz: Weitermachen*): bei der Anmeldung kommen die bewährten Werte zurück, das PboStudio-Fenster öffnet sich (keine Konsole), zählt eine Minute herunter (*Nicht weitermachen* oder `pbo resume --cancel` stoppt) und macht dann bis zum Ende der Kampagne weiter, höchstens dreimal hintereinander |
+| Weitermachen nach einem Absturz **von allein** | da, auf Wunsch: `pbo autostart on --continue` (oder im Fenster, Feineinstellung, *Nach Absturz: Weitermachen*): bei der Anmeldung kommen die bewährten Werte zurück, das PboStudio-Fenster öffnet sich (keine Konsole), zählt herunter, bis Windows drei Minuten läuft (*Nicht weitermachen* oder `pbo resume --cancel` stoppt) und macht dann bis zum Ende der Kampagne weiter, höchstens dreimal hintereinander |
 | Eine Datei für Fehlermeldungen | `pbo report` schreibt `pbo-report.txt`: Fassung, Werte, Gedächtnis, Machine Checks, Start von Auto, Ende des Protokolls |
 | Prüfung auf neuere Fassung | da (`pbo update`, ersetzt nie von selbst) |
 
@@ -55,15 +57,15 @@ Was die Rust-Fassung zusätzlich mitbringt (am Code nachgeprüft):
   bei der Anmeldung in jedem Fall zurück, ein Test läuft aber nur dann von allein weiter, wenn man es eingeschaltet hat, nach einer
   Wartezeit, die man beenden kann, und höchstens dreimal hintereinander (ein Kern, der den Rechner immer wieder abstürzen lässt,
   soll keine Endlosschleife auslösen).
-- **Kein Eintrag im Windows-Ereignisprotokoll** und **kein Wiederherstellungspunkt**: das Protokoll steht neben dem Programm,
-  und ein Wiederherstellungspunkt ist nichts, was ein Programm ungefragt anlegen sollte.
+- **Kein Eintrag im Windows-Ereignisprotokoll**: das Protokoll steht neben dem Programm.
 - **Keine Einstellung der Priorität des Testprogramms**, kein Wechsel der Anhaltemethode: eine Voreinstellung, die sich bewährt hat.
-- **Obergrenze 50 Runden** (CoreCycler lässt 10 000 zu); wer mehr will, startet noch einmal.
+- **Obergrenze 50 Runden** für eigene Tests (CoreCycler lässt 10 000 zu); der Beweis von Auto läuft mit *Weiter prüfen* ohne Grenze.
 - **Der Ton gilt nicht für Fehler in einer Suche**: dort ist Durchfallen der Normalfall, und ein Ton bei jedem wäre Lärm.
 
 ## Was noch fehlt
 
-1. **Eine Nachricht aufs Telefon** (nur die C#-Fassung kann einen Webhook anstoßen, CoreCycler hat nichts dergleichen): zurückgestellt. Der Systemton und die Taskleiste decken ab, was CoreCycler bietet.
+1. **Der Nachweis, dass es mehr findet.** Gemessen ist das noch nicht: Es braucht einen Kern, der im Alltag versagt, und beide Programme an
+   ihm. Bis dahin steht „besser" nur für das, was oben aufgezählt ist.
 2. **Aida64 und Linpack** als Testprogramme: nicht geplant (siehe oben).
 3. **Verzögerung der ersten Fehlerprüfung**: eine Feinheit, die ein Neustart des Testprogramms je Kern ohnehin erledigt.
 

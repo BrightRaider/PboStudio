@@ -1,6 +1,6 @@
 # ADR-0007: Fehlererkennung — ein Kern besteht nur, wenn er getestet wurde
 
-- **Status:** Vorgeschlagen
+- **Status:** Umgesetzt (noch nicht veröffentlicht). Geändert 2026-12-16 mit Zustimmung des Eigentümers; die frühere Fassung steht in der Git-Historie
 - **Datum:** 2026-11-04
 
 ## Kontext
@@ -13,20 +13,24 @@ anderen Kern zugeschrieben.
 
 ## Entscheidung
 
-1. **Logdateien nur zeilenweise vollständig** (`LogTail`): Nichts hinter dem letzten Zeilenumbruch wird gelesen, bevor
-   dahinter ein Umbruch steht. (I2)
-2. **Ein Wert gilt als angelegt, wenn er zurückgelesen wurde** (jenseits von −30). Wird er abgelehnt: Suche endet beim
-   letzten bewährten Wert mit Sicherheitsabstand, ohne bewährten Wert wird der Kern übersprungen, getestet wird nie „was
-   gerade anliegt". (I1)
-3. **Machine Checks über die gemessene APIC-Tabelle** (CPUID Blatt 0xB, je logischem Prozessor mit festgenageltem Thread).
-   **Neu gegenüber C#: Ist die Zuordnung unklar, zählt der Fehler gegen den getesteten Kern**, nicht dagegen. Ein
-   zu Unrecht belasteter Kern kostet einen Durchlauf, ein zu Unrecht freigesprochener Kern kostet Vertrauen. (I4)
-4. **WHEA schwerer Fehler (Ereignis 18) wird gezielt abgefragt**, nicht aus den letzten N Einträgen aller Art gefiltert.
-5. **Wiederaufnahme unterscheidet Absturz und geschlossenes Programm** über die Bootzeit (I9).
-6. **Der Temperatur-Notschutz ist nie still inaktiv:** ohne Messwert gibt es eine Warnung; unplausible Werte werden
-   verworfen, nicht geglaubt (I6).
-7. **Die Einordnung eines Worker-Fehlers** („Prozess weg", „Kern ohne Last") ist einstellbar; Rechenfehler und Machine Check
-   werden **nie** herausgefiltert.
+1. **Logdateien nur zeilenweise vollständig** (`LogTail`): Nichts hinter dem letzten Zeilenumbruch wird gelesen, bevor dahinter
+   ein Umbruch steht. (I2)
+2. **Getestet und verbucht wird nur der Wert, den der Prozessor wirklich hält** (Rücklesen). Behält er nach zwei Versuchen einen
+   weniger tiefen, ist das seine Grenze: der wird getestet, und tiefer wird nicht mehr verlangt. Hat noch kein Schreibzugriff
+   gewirkt oder hält der Kern etwas Tieferes, endet die Suche dieses Kerns ohne Ergebnis. (I1)
+3. **Machine Checks über die gemessene APIC-Tabelle.** Nennt ein Machine Check keinen Prozessor, zählt er gegen den getesteten
+   Kern: ein zu Unrecht belasteter Kern kostet einen Durchlauf, ein zu Unrecht freigesprochener kostet Vertrauen. (I4)
+4. **Schwere WHEA-Fehler (Ereignis 18) werden gezielt abgefragt**, nicht aus den letzten Einträgen gefiltert.
+5. **Absturz heißt:** der Rechner ist nach dem letzten Stand neu gestartet, und Windows hat davor kein sauberes Herunterfahren
+   vermerkt (Ereignis 6006 vor jedem Kernel-Power 41). Ein geschlossenes Programm und ein Windows-Update belasten keinen Kern.
+   Ohne Beleg für ein sauberes Herunterfahren gilt es als Absturz. (I9)
+6. **An der Temperaturgrenze läuft der Test weiter.** Der Prozessor ist dafür gebaut und schützt sich selbst; ein Abbruch würde nur
+   Rechner mit schwächerer Kühlung ausschließen. Er senkt dort aber den Takt, und daran kann der
+   Nutzer etwas ändern. Nach 30 Sekunden ohne Pause an der Grenze, die der Prozessor selbst meldet, steht es einmal je Kern im
+   Protokoll, mit dem gemessenen Taktverlust. Das Fenster sagt es während des Laufs und beim Ergebnis, zusammen mit dem, was mehr
+   Leistung bringt: bessere Kühlung. (I6) *Entschieden vom Eigentümer, 2026-12-16; ein Abbruch war vorgeschlagen und verworfen.*
+7. **Ein Testprogramm, das gar nicht erst startet, zählt nicht gegen den Kern.** Ein Rechenfehler, ein Absturz des Testprogramms
+   und ein Machine Check zählen immer.
 
 ## Alternativen
 
@@ -41,4 +45,4 @@ anderen Kern zugeschrieben.
 ## Prüfung
 
 `LogTailTests`, `RunnerSafetyTests`, `ApicTopologyTests`, `InterruptedRunTests` werden Vektoren. Jeder Vektor muss gegen eine
-absichtlich kaputte Implementierung scheitern ([ADR-0012](0012-pruefstrategie.md)).
+absichtlich kaputte Implementierung scheitern ([ADR-0016](0016-wann-etwas-fertig-ist.md)).

@@ -8,8 +8,10 @@
 
 #![cfg(windows)]
 
+mod around;
 mod autorun;
 mod commands;
+mod daily;
 mod dailylog;
 mod diag;
 mod eventlog;
@@ -19,6 +21,9 @@ mod helper;
 mod helperlink;
 mod history;
 mod machine;
+mod mcp;
+mod parking;
+mod platform;
 mod pulse;
 mod ready;
 mod report;
@@ -62,6 +67,11 @@ fn main() {
             pbo_os::disable_console_quick_edit();
             autorun::auto(&args[1..])
         }
+        Some("mcp") => mcp::run(),
+        Some("licenses") => {
+            print!("{}", licenses());
+            0
+        }
         Some("report") => report::run(&args[1..]),
         Some("set") => commands::set(&args[1..]),
         Some("apply") => commands::apply(),
@@ -89,6 +99,17 @@ fn main() {
     std::process::exit(code);
 }
 
+/// The licence of this program and those of everything that is built into it (ADR-0013).
+fn licenses() -> String {
+    format!(
+        "PboStudio {}\nThe source is at {}, under the licence that follows.\n\n{}\n\n{}",
+        env!("CARGO_PKG_VERSION"),
+        env!("CARGO_PKG_REPOSITORY"),
+        include_str!("../../../../LICENSE"),
+        include_str!("../../../THIRD-PARTY.txt")
+    )
+}
+
 fn help() {
     eprintln!("pbo {}", env!("CARGO_PKG_VERSION"));
     eprintln!();
@@ -110,6 +131,9 @@ fn help() {
     eprintln!("  pbo knowledge        what the program remembers about each core");
     eprintln!("  pbo whea [--days N]  the machine checks Windows has logged, by crash and by core");
     eprintln!("  pbo auto [--intensity fast|normal|thorough]   the window's Auto without a window: all three phases, one after the other");
+    eprintln!("                       --keep-proving (go on proving until stopped), --shutdown (switch off at the end), --webhook URL (a message at the end)");
+    eprintln!("  pbo mcp              lets an agent (Claude and others) read and, with the switch AGENT in the window on, control PboStudio");
+    eprintln!("  pbo licenses         the licence of this program and of everything built into it");
     eprintln!("  pbo report           one file (pbo-report.txt) to attach to an issue");
     eprintln!("  pbo set CORE VALUE   set one core's value (checked, read back)");
     eprintln!("  pbo import [FOLDER]   take over what a 1.x install kept (memory, profile, logs)");
@@ -140,6 +164,8 @@ fn help() {
     eprintln!("    --guardband N      tune: steps of headroom kept above what held (3)");
     eprintln!("    --start N          tune: where a core that holds nothing begins, N counts below zero (1 to 30)");
     eprintln!("    --pause N          rest N seconds between two cores");
+    eprintln!("    --isolate          run: the other cores at 0 meanwhile (tune does it; --together keeps them at their values)");
+    eprintln!("    --no-restore-point no restore point of Windows before values are changed");
     eprintln!("    --yc-tests A,B     y-cruncher: these tests (BKT, BBP, SFTv4, SNT, SVT, FFTv4, NTT63, N63, VSTv3, VT3)");
     eprintln!("    --yc-memory MB     y-cruncher: memory for each logical processor (default 64)");
     eprintln!("    resume only: --continue (carry Auto on after a crash, after --wait N seconds), --cancel (stop that countdown)");

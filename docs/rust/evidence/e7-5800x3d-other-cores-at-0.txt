@@ -1,0 +1,16 @@
+Other cores at 0 while one is tested, and their values back (ADR-0018)
+Ryzen 7 5800X3D, BIOS 1.S3, Windows 10, pbo 1.3.0 (not released), sha256 475e8978cd962f88acf066e94bc92796c61db55a91375e3fdf2c41ec80cc1b35
+2026-12-16. `pbo run --isolate --cores 3 --seconds 60`, twice; the second was ended from outside (Stop-Process -Force) while core 3
+was under test. The values were read by a second program, `pbo status`, all the while. Order: core 0 to core 7.
+
+before                        -19 -25 -30 -30 -27 -30 -30 -30
+during the first test           0   0   0 -30   0   0   0   0
+after it                      -19 -25 -30 -30 -27 -30 -30 -30
+during the second test          0   0   0 -30   0   0   0   0
+program ended from outside      0   0   0 -30   0   0   0   0
+after `pbo resume`            -19 -25 -30 -30 -27 -30 -30 -30
+
+Only core 3 had anything on record in that folder, so the other seven got their values back from the state file.
+The restore point: Windows reported it as made before the first test; the second test made none (one a day).
+
+Not shown here: a search with the others at 0, a crash, a whole Auto.

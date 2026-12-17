@@ -609,6 +609,8 @@ pub fn segmented(ui: &mut Ui, dark: bool, selected: &mut usize, labels: &[&str])
         *last = inner.right();
     }
 
+    // A value that is none of the choices (a step of one's own) lights none of them.
+    let any = *selected < n;
     let current = (*selected).min(n - 1);
     let lit_x = ui
         .ctx()
@@ -620,7 +622,7 @@ pub fn segmented(ui: &mut Ui, dark: bool, selected: &mut usize, labels: &[&str])
         Pos2::new(lit_x, inner.top()),
         Vec2::new(lit_w, inner.height()),
     );
-    {
+    if any {
         let painter = ui.painter();
         glow(
             painter,
@@ -650,7 +652,11 @@ pub fn segmented(ui: &mut Ui, dark: bool, selected: &mut usize, labels: &[&str])
         let r = ui.interact(seg, id.with(i), Sense::click());
         // How much of this segment the lit shape covers: it fades from one word's colour to the next.
         let overlap = (lit.right().min(seg.right()) - lit.left().max(seg.left())).max(0.0);
-        let near = (overlap / seg.width().max(1.0)).clamp(0.0, 1.0);
+        let near = if any {
+            (overlap / seg.width().max(1.0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let hover = ui
             .ctx()
             .animate_bool_with_time(id.with(("hover", i)), r.hovered(), 0.12);
@@ -855,6 +861,42 @@ pub fn checkbox(ui: &mut Ui, dark: bool, checked: &mut bool, label: &str) -> Res
             p.text,
         );
     }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A small switch that slides: lit in the accent colour when on. `lively` lets it glow, for something that is at work. The
+/// caller turns the value; the response says when it was clicked.
+pub fn switch(ui: &mut Ui, dark: bool, on: bool, lively: bool) -> Response {
+    let p = palette(dark);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(26.0, 14.0), Sense::click());
+    let amount = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("on"), on, 0.14);
+    let hover =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12);
+    let radius = rect.height() / 2.0;
+    let painter = ui.painter();
+    if lively {
+        glow(painter, rect, radius, p.accent.gamma_multiply(0.55), 9.0);
+    }
+    painter.add(gradient_rect(
+        rect,
+        radius,
+        mix(p.inset_top, mix(p.accent, Color32::WHITE, 0.14), amount),
+        mix(p.inset_bottom, mix(p.accent, Color32::BLACK, 0.10), amount),
+    ));
+    painter.add(Shape::rect_stroke(
+        rect.shrink(0.5),
+        Rounding::same(radius),
+        Stroke::new(1.0_f32, mix(p.muted, p.accent, amount.max(hover))),
+    ));
+    let x = rect.left() + radius + (rect.width() - 2.0 * radius) * amount;
+    painter.circle_filled(
+        Pos2::new(x, rect.center().y),
+        radius - 3.0,
+        mix(p.muted, p.on_accent, amount),
+    );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

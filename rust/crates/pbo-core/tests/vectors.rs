@@ -80,6 +80,9 @@ fn pm_read(input: &Value) -> Value {
 
     match input.get("pick").and_then(Value::as_array) {
         Some(keys) => {
+            // The core voltage is a reading only the rebuild takes from the table, so the C# parity cases do not
+            // carry it; a case asks for it by name.
+            all.insert("vcoreNow".into(), json!(s.vcore_now));
             let keep: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
             Value::Object(
                 all.into_iter()
@@ -302,6 +305,7 @@ fn run(area: &str, function: &str, input: &Value) -> Option<Value> {
                 input["driverReady"].as_bool().unwrap(),
                 input["engineReady"].as_bool().unwrap(),
                 &headroom(input),
+                input.get("step").map_or(1, |s| s.as_i64().unwrap() as i32),
             );
             json!({
                 "stage": s.stage.name(),
@@ -443,7 +447,7 @@ fn run(area: &str, function: &str, input: &Value) -> Option<Value> {
         ("engine-output", "ycruncherCycles") => {
             json!(engine::ycruncher_cycles(int(input, "headers") as u32))
         }
-        ("engine-launch", "prime95Config") => {
+        ("engine-launch", function @ ("prime95Config" | "prime95LocalConfig")) => {
             let mode = match input["mode"].as_str().unwrap() {
                 "Sse" => engine::Prime95Mode::Sse,
                 "Avx" => engine::Prime95Mode::Avx,
@@ -451,6 +455,9 @@ fn run(area: &str, function: &str, input: &Value) -> Option<Value> {
                 "Avx512" => engine::Prime95Mode::Avx512,
                 other => panic!("unknown mode {other}"),
             };
+            if function == "prime95LocalConfig" {
+                return Some(json!(engine::prime95_local_config(mode)));
+            }
             let fft = engine::FftPreset::from_name(input["fft"].as_str().unwrap()).unwrap();
             json!(engine::prime95_config(
                 mode,

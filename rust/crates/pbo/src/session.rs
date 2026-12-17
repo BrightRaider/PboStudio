@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use pbo_core::knowledge::Knowledge;
+use pbo_core::throttle;
 use pbo_core::whea::{self, WheaEvent};
 use pbo_os as os;
 
@@ -41,6 +42,7 @@ pub struct Session<'a> {
     pub extra_legs: Vec<Setup>,
     pub run_id: String,
     pub started_utc: String,
+    /// What every core holds for itself, whatever is on it for the length of a test: what it gets back.
     pub baseline: Vec<i32>,
     pub knowledge: Knowledge,
     pub bios: String,
@@ -53,6 +55,15 @@ pub struct Session<'a> {
     _awake: os::KeepAwake,
     /// Makes closing the console wait until the values are back (see `pbo_os::Busy`).
     _busy: os::Busy,
+    /// Watches whether the processor sits at its temperature limit during the test that is going on.
+    throttle: throttle::Watch,
+    throttle_clock: Instant,
+    /// The cores that were tested while the processor was at its temperature limit.
+    pub throttled: std::collections::BTreeSet<usize>,
+    /// What every core holds during the test that is going on (empty: what they held at the start).
+    pub held: Vec<i32>,
+    /// Keeps a second run away for as long as this one lives.
+    pub lock: Option<os::RunLock>,
     work_root: PathBuf,
     whea_since: String,
     names: eventlog::Names,
@@ -98,6 +109,11 @@ impl<'a> Session<'a> {
             events: None,
             _awake: os::KeepAwake::new(),
             _busy: os::Busy::new(),
+            throttle: throttle::Watch::default(),
+            throttle_clock: Instant::now(),
+            throttled: std::collections::BTreeSet::new(),
+            held: Vec::new(),
+            lock: None,
             work_root: store.root.join("engine-work"),
             whea_since: os::utc_iso(),
             names: eventlog::Names::measure(),
@@ -155,6 +171,11 @@ impl<'a> Session<'a> {
             core: core as u32,
             margin,
             baseline: self.baseline.clone(),
+            held: if self.held.is_empty() {
+                self.baseline.clone()
+            } else {
+                self.held.clone()
+            },
             started_utc: self.started_utc.clone(),
         };
         let _ = self.store.write_run_state(&state);
@@ -169,6 +190,7 @@ impl<'a> Session<'a> {
             }
         };
         let auto = seconds == 0;
+        let transient = setup.transient.unwrap_or(self.transient);
         let _ = self.log.line(&format!(
             "core {core}: {} on logical {:?} at {margin} for {}",
             setup.kind.name(),
@@ -187,17 +209,17 @@ impl<'a> Session<'a> {
         });
         // How the load is interrupted: a pause on the loop's clock, or pulses on a clock of their own.
         use pbo_core::transient::{Transient, BURST_IDLE_MS, BURST_LOAD_MS};
-        let periodic = match self.transient {
+        let periodic = match transient {
             Transient::Periodic { every_s, pause_s } => Some((
                 Duration::from_secs(every_s.into()),
                 Duration::from_secs(pause_s.into()),
             )),
             _ => None,
         };
-        if self.transient != Transient::Off {
+        if transient != Transient::Off {
             let _ = self.log.line(&format!(
                 "core {core}: load changes: {}",
-                self.transient.to_text()
+                transient.to_text()
             ));
         }
         // Auto: until the engine has been through its work list once, and at most the cap.
@@ -210,7 +232,7 @@ impl<'a> Session<'a> {
         let cpu_begin = stress.cpu_time();
         let mut paused = Duration::ZERO;
         let mut next_pause = periodic.map(|(every, _)| every);
-        let pulser = match self.transient {
+        let pulser = match transient {
             Transient::Bursts => Some(crate::pulse::Pulser::start(
                 stress.suspender(),
                 Duration::from_millis(BURST_LOAD_MS.into()),
@@ -234,6 +256,7 @@ impl<'a> Session<'a> {
             }
             _ => None,
         };
+        self.throttle = throttle::Watch::default();
         let mut next_sample = Instant::now();
         let mut next_whea = Instant::now() + Duration::from_secs(10);
         let outcome = loop {
@@ -256,6 +279,15 @@ impl<'a> Session<'a> {
 
             let failures: Vec<Failure> = stress.poll();
             if let Some(f) = failures.first() {
+                if f.process_gone
+                    && pbo_core::engine::never_got_going(f.exit_code, begin.elapsed().as_secs_f64())
+                {
+                    break Outcome::Inconclusive(format!(
+                        "{} could not run ({}); this says nothing about the core",
+                        setup.kind.name(),
+                        f.text
+                    ));
+                }
                 break Outcome::Failed(f.text.clone());
             }
 
@@ -276,6 +308,7 @@ impl<'a> Session<'a> {
                     f(s.tdc_amps, "A"),
                     f(s.edc_amps, "A"),
                 ));
+                self.note_throttling(core, &s);
             }
 
             if Instant::now() >= next_whea {
@@ -312,7 +345,7 @@ impl<'a> Session<'a> {
         // frozen on purpose does not count against it: it is measured against the share of the time it should run.
         let used = stress.cpu_time().saturating_sub(cpu_begin).as_secs_f64();
         let wall = ((begin.elapsed().saturating_sub(paused)).as_secs_f64()
-            * share.unwrap_or_else(|| self.transient.duty_cycle()))
+            * share.unwrap_or_else(|| transient.duty_cycle()))
         .max(0.001);
         stress.stop();
         if let Outcome::Passed { .. } = outcome {
@@ -329,6 +362,28 @@ impl<'a> Session<'a> {
             }
         }
         outcome
+    }
+
+    /// Says it, once for each core, when the processor sits at its own temperature limit, with the clock that costs and what can
+    /// be done about it. The test goes on (ADR-0007).
+    fn note_throttling(&mut self, core: usize, s: &crate::machine::Sample) {
+        // For trying this without heating a processor up: a limit of one's own, which can only be lower than the real one.
+        let trial = std::env::var("PBO_TEST_TEMP_LIMIT")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok());
+        let limit = s.temp_limit.map(|l| trial.map_or(l, |t| t.min(l)));
+        let now = self.throttle_clock.elapsed().as_secs_f64();
+        let clock = s.core_clocks.get(core).copied().flatten();
+        let Some(notice) = self.throttle.feed(now, s.temperature, limit, clock) else {
+            return;
+        };
+        let first = self.throttled.is_empty();
+        if self.throttled.insert(core) {
+            self.say(&throttle::line(core, &notice));
+            if first {
+                self.say("Better cooling gives more performance here: a faster fan curve, more air through the case, a cooler that sits tight with fresh thermal paste.");
+            }
+        }
     }
 
     /// Machine checks since the last look. A check that names the core under test is a failure; checks on other
@@ -374,6 +429,7 @@ impl<'a> Session<'a> {
             format!("processor: {} ({})", machine.brand, machine.family.name),
             format!("BIOS: {}", if bios.is_empty() { "unknown" } else { bios }),
             format!("values at start: {}", values.join(" ")),
+            format!("telemetry: {}", machine.telemetry_source()),
         ]
     }
 
@@ -398,6 +454,7 @@ pub fn no_engine_setup() -> Setup {
         yc_set: pbo_core::engine::YcSet::default(),
         yc_tests: None,
         yc_memory_mb: None,
+        transient: None,
     }
 }
 
@@ -429,5 +486,6 @@ pub fn default_setup(machine: &Machine, kind: EngineKind) -> Result<Setup, Strin
         yc_set: pbo_core::engine::YcSet::default(),
         yc_tests: None,
         yc_memory_mb: None,
+        transient: None,
     })
 }

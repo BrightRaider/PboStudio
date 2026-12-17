@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use pbo_core::knowledge::{CoreKnowledge, Knowledge};
 use serde_json::{json, Value};
 
+#[derive(Clone)]
 pub struct Store {
     pub root: PathBuf,
 }
@@ -68,20 +69,28 @@ impl Store {
 
     // ── What each core has been seen to hold and to fail at ───────────────
 
-    /// After a BIOS update what was learned may no longer hold (the firmware decides how a Curve Optimizer value behaves):
+    /// After a BIOS update what was learned may no longer hold (the firmware decides how a Curve Optimizer value behaves), and on
+    /// another processor (a new one on the same board, or the folder copied to another machine) it never did:
     /// the memory is set aside, renamed and kept, so nothing proven under the old BIOS is written or skipped under the new
     /// one. Returns the old and the new version when it did that. An unknown version on either side changes nothing.
-    pub fn set_aside_if_bios_changed(&self, current: &str) -> Option<(String, String)> {
-        let current = current.trim();
-        let (knowledge, stamped) = self.load_knowledge();
-        let stamped = stamped.trim().to_string();
-        if current.is_empty()
-            || stamped.is_empty()
-            || knowledge.is_empty()
-            || stamped.eq_ignore_ascii_case(current)
-        {
+    pub fn set_aside_if_changed(&self, bios: &str, cpu: &str) -> Option<(String, String)> {
+        let (knowledge, stamped_bios) = self.load_knowledge();
+        if knowledge.is_empty() {
             return None;
         }
+        let stamped_cpu = self
+            .read_json("core_knowledge.json")
+            .and_then(|doc| doc["CpuName"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        let differs = |then: &str, now: &str| {
+            !then.is_empty() && !now.is_empty() && !then.eq_ignore_ascii_case(now)
+        };
+        let (stamped, current) = [
+            (stamped_cpu.trim(), cpu.trim()),
+            (stamped_bios.trim(), bios.trim()),
+        ]
+        .into_iter()
+        .find(|(then, now)| differs(then, now))?;
         let safe: String = stamped
             .chars()
             .map(|c| {
@@ -96,7 +105,7 @@ impl Store {
             .root
             .join(format!("core_knowledge.bios-{safe}.{}.json", now_unix()));
         fs::rename(self.root.join("core_knowledge.json"), to).ok()?;
-        Some((stamped, current.to_string()))
+        Some((stamped.to_string(), current.to_string()))
     }
 
     /// The memory of the search and the BIOS version it was gathered under. A missing or unreadable file is an empty
@@ -141,7 +150,7 @@ impl Store {
         }
         self.write_json(
             "core_knowledge.json",
-            &json!({ "BiosVersion": bios, "Cores": cores }),
+            &json!({ "BiosVersion": bios, "CpuName": pbo_os::brand_string(), "Cores": cores }),
         )
     }
 
@@ -176,6 +185,15 @@ impl Store {
         )
     }
 
+    /// The values are no longer to be set at every start: what was kept for that is put aside, or a logon task that stays for
+    /// another reason would still set them.
+    pub fn set_profile_aside(&self) {
+        let _ = fs::rename(
+            self.root.join("co_saved.json"),
+            self.root.join("co_saved.off.json"),
+        );
+    }
+
     // ── What the window remembers: theme, language, the plan ──────────────
 
     /// What the window remembered; each is `None` when it was never saved.
@@ -189,6 +207,10 @@ impl Store {
             plan: doc["plan"].as_str().map(str::to_string),
             intensity: doc["intensity"].as_str().map(str::to_string),
             auto_step: doc["auto_step"].as_u64().map(|n| n as u32),
+            keep_proving: doc["keep_proving"].as_bool(),
+            shut_down_after: doc["shut_down_after"].as_bool(),
+            restore_point: doc["restore_point"].as_bool(),
+            webhook: doc["webhook"].as_str().map(str::to_string),
         }
     }
 
@@ -202,6 +224,10 @@ impl Store {
                 "plan": file.plan,
                 "intensity": file.intensity,
                 "auto_step": file.auto_step,
+                "keep_proving": file.keep_proving,
+                "shut_down_after": file.shut_down_after,
+                "restore_point": file.restore_point,
+                "webhook": file.webhook,
             }),
         )
     }
@@ -240,6 +266,14 @@ pub struct WindowFile {
     pub intensity: Option<String>,
     /// The steps Auto searches in when the person chose their own; none: those of the intensity.
     pub auto_step: Option<u32>,
+    /// Auto goes on proving until it is stopped.
+    pub keep_proving: Option<bool>,
+    /// The computer is switched off when Auto has ended.
+    pub shut_down_after: Option<bool>,
+    /// A restore point is made before values are changed; none is the same as yes.
+    pub restore_point: Option<bool>,
+    /// The person's own address that gets a message when a run ends.
+    pub webhook: Option<String>,
 }
 
 /// What the run that is going on is doing at this moment. The value is the one that is running, not whatever the
@@ -250,8 +284,10 @@ pub struct RunState {
     pub core: u32,
     /// The value being tested on that core.
     pub margin: i32,
-    /// What every core held before the run changed anything, to put back.
+    /// What every core holds for itself, whatever the run has put on it for a test: what it gets back.
     pub baseline: Vec<i32>,
+    /// What every core held during this test: a crash is judged by it. In a file from before 1.3.0 it is what they held at first.
+    pub held: Vec<i32>,
     pub started_utc: String,
 }
 
@@ -263,20 +299,28 @@ impl RunState {
             "core": self.core,
             "margin": self.margin,
             "baseline": self.baseline,
+            "held": self.held,
             "started_utc": self.started_utc,
         })
     }
 
     fn from_json(v: &Value) -> Option<RunState> {
+        let values = |key: &str| -> Option<Vec<i32>> {
+            Some(
+                v[key]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|n| n.as_i64().map(|n| n as i32))
+                    .collect(),
+            )
+        };
+        let baseline = values("baseline")?;
         Some(RunState {
             run_id: v["run_id"].as_str()?.to_string(),
             core: v["core"].as_u64()? as u32,
             margin: v["margin"].as_i64()? as i32,
-            baseline: v["baseline"]
-                .as_array()?
-                .iter()
-                .filter_map(|n| n.as_i64().map(|n| n as i32))
-                .collect(),
+            held: values("held").unwrap_or_else(|| baseline.clone()),
+            baseline,
             started_utc: v["started_utc"].as_str()?.to_string(),
         })
     }
@@ -379,6 +423,7 @@ mod tests {
             core: 4,
             margin: -27,
             baseline: vec![-20, -25],
+            held: vec![0, -25],
             started_utc: "2026-11-05T10:00:00.000Z".into(),
         };
         store.write_run_state(&s).unwrap();
@@ -518,14 +563,23 @@ mod import_tests {
             },
         );
         store.save_knowledge(&k, "1.S3").unwrap();
+        let cpu = pbo_os::brand_string();
         // Same BIOS, or an unknown one: nothing happens.
-        assert_eq!(store.set_aside_if_bios_changed("1.S3"), None);
-        assert_eq!(store.set_aside_if_bios_changed(" 1.s3 "), None);
-        assert_eq!(store.set_aside_if_bios_changed(""), None);
+        assert_eq!(store.set_aside_if_changed("1.S3", &cpu), None);
+        assert_eq!(store.set_aside_if_changed(" 1.s3 ", &cpu), None);
+        assert_eq!(store.set_aside_if_changed("", &cpu), None);
         assert_eq!(store.load_knowledge().0, k);
+        // The same BIOS with another processor in it, and back for the rest of the test.
+        let other = Store::at(dir.join("other"));
+        other.save_knowledge(&k, "1.S3").unwrap();
+        assert_eq!(
+            other.set_aside_if_changed("1.S3", "Another Processor"),
+            Some((cpu.trim().to_string(), "Another Processor".to_string()))
+        );
+        assert!(other.load_knowledge().0.is_empty());
         // Another BIOS: the memory is empty, and the old file is still there under another name.
         assert_eq!(
-            store.set_aside_if_bios_changed("1.T0"),
+            store.set_aside_if_changed("1.T0", &cpu),
             Some(("1.S3".to_string(), "1.T0".to_string()))
         );
         assert!(store.load_knowledge().0.is_empty());

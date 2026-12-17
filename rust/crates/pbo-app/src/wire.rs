@@ -54,6 +54,8 @@ impl Plan {
             ("on_error", self.on_error.id().to_string()),
             ("notify", self.notify.to_string()),
             ("ycruncher", self.yc_set.id().to_string()),
+            ("isolate", self.isolate.to_string()),
+            ("pause", self.pause.to_string()),
         ]
     }
 
@@ -134,6 +136,20 @@ impl Plan {
                 self.yc_set = pbo_core::engine::YcSet::from_id(value).ok_or_else(|| {
                     format!("unknown ycruncher set '{value}' (curve-optimizer, fast-discovery)")
                 })?;
+            }
+            "isolate" => {
+                self.isolate = match value {
+                    "true" | "on" | "yes" => true,
+                    "false" | "off" | "no" => false,
+                    _ => return Err(format!("isolate takes true or false, not '{value}'")),
+                };
+            }
+            "pause" => {
+                self.pause = value
+                    .parse()
+                    .ok()
+                    .filter(|n| *n <= 3600)
+                    .ok_or("pause takes seconds, up to 3600")?;
             }
             "order" => {
                 self.order = pbo_core::order::CoreOrder::from_id(value).ok_or_else(|| {
@@ -394,7 +410,9 @@ mod tests {
                 "transient",
                 "on_error",
                 "notify",
-                "ycruncher"
+                "ycruncher",
+                "isolate",
+                "pause"
             ]
         );
     }

@@ -1,167 +1,83 @@
-# 🚀 PboStudio — CoreCycler & AMD Ryzen Curve Optimizer Studio
+# PboStudio
 
-**PboStudio** is a stability testing and live tuning suite for AMD Ryzen processors. It combines
-per-core stress testing with direct SMU Curve Optimizer read/write in a single native GUI
-(.NET 9 / Avalonia UI), so you can test a value and apply it without rebooting into the BIOS.
+**Finds the best Curve Optimizer value for every core of your AMD Ryzen processor, and proves that it holds.**
 
-> **PboStudio 1.2.2 is the Rust version**: one `pbo.exe` that is both the window and the command line, with Auto in three phases, crash recovery and a time that is shown before it starts (it matched in the run that was checked). Download it from the [release `rust-v1.2.2`](../../releases/tag/rust-v1.2.2); the guide is [`docs/rust/anleitung.md`](docs/rust/anleitung.md) (German), the changes and what is not verified are in [`docs/rust/CHANGELOG.md`](docs/rust/CHANGELOG.md). It is not code-signed (the checksums are in the release) and was checked on one Ryzen 7 5800X3D. **Everything below describes the C# version 1.1.3**, which stays available under its own releases.
+Press Start. PboStudio loads one core after the other with Prime95 and y-cruncher, lowers its voltage curve step by step until it
+gives, settles on what held, and tests the result under five kinds of load. No restart for every attempt, no list of numbers on paper.
 
-> **Status: 1.1.3.** 459 tests, and the tuning loop verified end to end on an AMD Ryzen 7 5800X3D:
-> values written to the SMU before each measurement, Prime95 pinned to a single core, a full
-> stress slot, pass detection, step-down and locking at the chip limit.
->
-> **Auto** runs the three phases that tuning actually takes — check what the current values
-> hold, search every core that still has room, prove the result under load types the search
-> never used — without asking you to come back between them, and ends with the finished values
-> ready for the BIOS. It survives being stopped, and being crashed by the phase whose job is to
-> find the value that crashes the machine.
+One file, `pbo.exe`, about 6 MB. Nothing to install except the driver it talks to the processor with.
 
----
+## Download
 
-## ⬇️ Download
+Get `pbo.exe` from the [latest release](../../releases/latest), put it into a folder of its own and open it. It asks for administrator
+rights, because the processor can only be reached with them. What is missing (the PawnIO driver, Prime95, y-cruncher) it fetches from
+the vendors at the press of a button and checks it against a checksum.
 
-| Variant | Size | What you need |
-|---|---|---|
-| **`PboStudio.exe`** | 45 MB | Nothing. One file, no .NET install. Fetches Prime95 and y-cruncher from their vendors on first run. |
-| **`PboStudio-full.zip`** | 98 MB | Nothing, including no internet. Same executable plus both stress engines and the PawnIO driver installer. |
+Then: **[Guide](docs/rust/guide.md)** · [Anleitung auf Deutsch](docs/rust/anleitung.md) · [What changed](docs/rust/CHANGELOG.md)
 
-Take the single executable unless the machine has no internet access. Both are on the
-[Releases page](../../releases).
+> **This can crash your computer.** Finding a limit means going past it once. Save your work first. Values are gone after a restart
+> until you enter them in the BIOS or have them set at every logon. An unstable system can damage data: do not tune a machine that
+> is doing work you care about.
 
-Right-click → **Run as administrator**: talking to the SMU goes through a kernel driver, and
-that needs elevation.
+## What it does
 
-Windows SmartScreen will warn about an unknown publisher — the executable is not code-signed.
-Windows Defender's behaviour detection may also flag it as `Behavior:Win32/Execution.A!ml` (a false positive for an unsigned program that needs administrator rights and a driver). The SHA-256 on the release page tells you it is the released file; see the guide for what to do.
+- **One button sets it up,** one button starts it.
+- **Auto:** checks what your values hold, searches each core in both directions, proves the result. It shows the longest it can take
+  before it starts, and goes on where it was after a stop or a crash.
+- **Blames the right core:** while one is searched the others are at 0. Calculation errors, machine checks from the Windows log and crashes
+  count against the core they belong to, also a crash in a game last night. A value that failed is not offered again.
+- **Proves as long as you like:** each round takes other loads, for example over night, and the result says how many rounds held.
+- **Knows your best cores:** the two that boost highest keep more safety, because they also carry most of the everyday load.
+- **Tests like a game:** besides steady load there are pauses, bursts and the rhythm of a game, for crashes that full load never shows.
+- **Tells you what holds you back:** if the processor runs into its temperature limit, it names the cores and the MHz they lost.
+- **Fourteen ready-made tests,** a page for your own, and everything on the command line too.
+- **Works with an agent:** `pbo mcp` lets Claude and others read everything; with a switch you turn by hand they can do everything.
+- **German and English,** dark and light.
 
+## What you need
 
----
+- Windows 10 or 11, 64 bit
+- A Ryzen with Curve Optimizer: Zen 3, Zen 4 or Zen 5, including X3D
 
-## ✨ Key Features
+| Family | State |
+|---|---|
+| Zen 3 desktop (Ryzen 5000) | developed and checked on a Ryzen 7 5800X3D |
+| Zen 4 | in use by testers; found and recovered from real failures on a Ryzen 9 7950X3D |
+| Zen 5 | should work, not checked |
 
-- 🎯 **Live Curve Optimizer control** — read and write per-core CO margins in Windows, no reboot.
-- 🤖 **Auto-tuner with a two-way search** — steps each core down toward the chip limit, and on a
-  failure steps it back *up*, re-testing, until a value actually holds. Only a value that has
-  passed under load gets locked in.
-- 🏆 **Dual-engine testing** — chains Prime95 SSE (peak boost, transient Vdroop) and y-cruncher
-  (heavy vector and cache load) in one run.
-- 🛡️ **WHEA watchdog** — catches corrected hardware errors from the Windows event log and maps
-  them to physical cores by APIC ID. Usually the earliest sign of a too-aggressive offset.
-- ⏩ **Smart recommendations** — coarse (+4) and fine (+2) mitigation proposals in one click.
-- 🩺 **Platform check** — EXPO/XMP state and motherboard BIOS age, both of which affect PBO
-  stability before any CO value is involved.
-- ⭐ **Preferred-core badges from real CPPC data** — read from the processor, not guessed. If the
-  CPU reports no ranking, no badge is shown.
-- 📊 **15-minute live telemetry** — three labelled lanes (clock, temperature, PPT) with a time
-  axis, the configured emergency temperature limit drawn in, and a crosshair tooltip.
-- 📄 **HTML stability report** — shareable summary of values, errors and runtimes.
-- 💾 **Crash recovery** — an interrupted run is detected on the next start and can be resumed.
-- ⚙️ **Windows autostart task** — reapplies your tuned values on every boot.
-- 🌍 **German and English**, switchable at runtime.
+On a family that is not checked the program first writes each core's own value back and reads it, before it changes anything.
 
----
+## Good to know
 
-## 🛠️ Requirements
+- **Not code-signed.** Windows SmartScreen or Defender may warn. Every release lists its checksum; `pbo version` shows the one you have.
+- **The driver** is [PawnIO](https://pawnio.eu/), signed and open source. It is loaded when it is needed and stays until the next restart.
+  Whether every anti-cheat accepts it has not been studied.
+- **What is checked and what is not** is written down: [safety and compatibility](rust/README.md).
 
-- **OS**: Windows 10 / 11 (64-bit)
-- **CPU**: AMD Ryzen (Zen 2 – Zen 5, including X3D) and Ryzen Threadripper
-- **Rights**: Administrator — required for SMU access
-- **Driver**: [PawnIO](https://pawnio.eu/) — a signed, open-source kernel driver that restricts
-  ring-0 access to a narrow set of commands. Installable from inside the app.
-
-Prime95 and y-cruncher are downloaded from the vendors on first run, falling back to the
-current version on the vendor's download page if a pinned build has been retired. PawnIO is
-fetched from its GitHub release when you press Install.
-
-The `PboStudio-full.zip` variant ships all three alongside the executable, so a machine with no
-internet access can be set up completely. The app uses the bundled driver installer
-automatically when it is present.
-
----
-
-## ⚠️ What this software does to your computer
-
-It changes CPU voltage offsets. Crashes and bluescreens are a normal part of finding a limit,
-not a malfunction. Values applied live are gone after a reboot unless you enable the autostart
-task or enter them in your BIOS.
-
-Undervolting is not overvolting and does not typically damage hardware, but an unstable system
-can corrupt data in flight. Do not tune a machine that is doing work you care about.
-
----
-
-## 📘 Documentation
-
-- [Benutzer-Handbuch (Deutsch)](docs/BENUTZER_HANDBUCH.md)
-- [User Manual (English)](docs/USER_MANUAL.md)
-- [Changelog](CHANGELOG.md)
-
----
-
-## 🔨 Building from source
+## Building it
 
 ```bash
-git clone <this repository>
-cd PboStudio
-dotnet test tests/PboStudio.Tests/PboStudio.Tests.csproj
-dotnet publish src/PboStudio.App/PboStudio.App.csproj -c Release -r win-x64 \
-  --self-contained true -p:PublishSingleFile=true \
-  -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true \
-  -o out
+git clone https://github.com/BrightRaider/PboStudio
+cd PboStudio/rust
+cargo build --release
 ```
 
-`external/ZenStates-Core` is a vendored fork of
-[irusanov/ZenStates-Core](https://github.com/irusanov/ZenStates-Core) with local patches;
-`external/zenstates-local-patches.diff` records the difference from upstream.
+The crates, the commands and the release check are described in [`rust/README.md`](rust/README.md), the decisions behind the program in
+[`docs/rust/adr`](docs/rust/adr/README.md) (German).
 
----
+Reports help, most of all from Zen 4 and Zen 5: run `pbo report` and attach the file to an [issue](../../issues).
 
-## Known gaps
+## The C# version
 
-- The auto-tuner's **upward** search — core fails, voltage is raised, core is re-tested — is
-  covered by tests but has not been observed on physical hardware, because the test CPU stayed
-  stable down to its chip limit. The descent and locking paths are verified.
-- The upward search is bounded by the configured pass count, so starting at the chip limit with
-  few passes can leave a core unresolved.
+PboStudio began as a .NET program. **1.1.3 is its last release** and gets no more fixes. `pbo import` takes over what it has learned.
+Its [manual](docs/USER_MANUAL.md), [Handbuch](docs/BENUTZER_HANDBUCH.md) and [changelog](CHANGELOG.md) stay here, its source is in `src/`.
 
-### Compared with CoreCycler
+## License
 
-Not supported, and not planned:
+GPL-3.0. PboStudio builds on register addresses and message numbers from
+[ZenStates-Core](https://github.com/irusanov/ZenStates-Core) (GPL-3.0) and contains two unchanged modules of
+[PawnIO](https://github.com/namazso/PawnIO.Modules) (LGPL-2.1). The licences of everything built in are in
+[`rust/THIRD-PARTY.txt`](rust/THIRD-PARTY.txt) and in the program itself (`pbo licenses`).
 
-- **Aida64 and Linpack** engines. Prime95 and y-cruncher cover the Curve Optimizer case.
-- **The old y-cruncher build** (`YCRUNCHER_OLD`), and with it the retired `N32`, `HNT` and
-  `C17` algorithms.
-- A **Windows Event Log** source for run and error entries. The session log is written with
-  `AutoFlush`, so it survives a hard reboot on its own.
-- An **update check**.
-- Stress-test **process priority** and the `Debugger`/`Threads` choice for suspension.
-
-Deliberately different:
-
-- The stress engine is **always restarted for each core** (CoreCycler's
-  `restartTestProgramForEachCore = 1`), so every core runs the same sequence. There is no
-  option to carry one process across cores.
-- The auto-tuner **never raises a value above 0**, where CoreCycler's `maxValue` allows a
-  positive offset.
-- Automatic resume after a crash is a **button, not a scheduled task**: the interrupted run is
-  detected on the next start and offered with a recommendation, rather than resuming by itself
-  at logon.
-
----
-
-## 📜 License
-
-GPL-3.0 for PboStudio itself. Includes a patched copy of
-[ZenStates-Core](https://github.com/irusanov/ZenStates-Core), also GPL-3.0.
-
-**Prime95** (Great Internet Mersenne Prime Search), **y-cruncher** (Alexander J. Yee) and
-**PawnIO** (namazso) are owned by their respective authors and are **not covered by this
-project's licence**. The single-file build downloads them from their official sources. The
-offline bundle includes them unmodified and signature-intact for convenience; if you are an
-author of any of them and would prefer it did not, open an issue and the bundle will be
-withdrawn.
-
-- Prime95: freeware — <https://www.mersenne.org/legal/>
-- y-cruncher: freeware — <http://www.numberworld.org/y-cruncher/>
-- PawnIO driver: GPL-2.0 — <https://github.com/namazso/PawnIO>; the installer wrapper declares
-  no licence and is redistributed as published, signed by namazso.eu
+[Prime95](https://www.mersenne.org/) and [y-cruncher](http://www.numberworld.org/y-cruncher/) belong to their authors and are not part of
+PboStudio; they are fetched from their own sites.

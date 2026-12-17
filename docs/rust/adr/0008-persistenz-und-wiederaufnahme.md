@@ -1,6 +1,6 @@
 # ADR-0008: Persistenz und Wiederaufnahme
 
-- **Status:** Vorgeschlagen
+- **Status:** Umgesetzt, Stand 2026-12-16 ([Übersicht](README.md))
 - **Datum:** 2026-11-04
 
 ## Kontext
@@ -58,3 +58,10 @@ Kerns ist Stunden bis Tage Messarbeit.
 ## Prüfung
 
 Gate **G6:** Ein Update von der C#- auf die Rust-Fassung behält Einstellungen, Gedächtnis, laufenden Durchlauf und Autostart-Profil.
+
+## Nachtrag 2026-12-16
+
+- **Punkt 3:** Auch ein Neustart kann sauber gewesen sein, siehe Punkt 5 in [ADR-0007](0007-fehlererkennung.md).
+- **Punkt 4 gilt anders:** Nach einem anderen BIOS **oder einem anderen Prozessor** wird das Gedächtnis beiseitegelegt
+  (`core_knowledge.bios-….json`) und neu gemessen, nicht nur angezeigt. Die Datei trägt dafür auch den Namen des Prozessors.
+- **Neu:** Auf einer Maschine testet oder schreibt immer nur ein PboStudio zur Zeit.

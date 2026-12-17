@@ -29,10 +29,12 @@ pub mod onerror;
 pub mod order;
 pub mod profile;
 pub mod profiles;
+pub mod proof;
 pub mod quality;
 pub mod readiness;
 pub mod runstate;
 pub mod search;
+pub mod throttle;
 pub mod transient;
 pub mod tuner;
 pub mod version;
@@ -173,6 +175,8 @@ pub mod pm {
         pub edc_now: Option<usize>,
         pub temp_limit: Option<usize>,
         pub temp_now: Option<usize>,
+        /// The core voltage plane, where the table carries it. Zen 3 reads it from the SVI2 register instead.
+        pub vcore_now: Option<usize>,
     }
 
     /// Zen 3 (Vermeer), table versions 0x3808xx and 0x3809xx. Checked on a Ryzen 7 5800X3D.
@@ -187,10 +191,12 @@ pub mod pm {
         edc_now: Some(9),
         temp_limit: Some(4),
         temp_now: Some(5),
+        vcore_now: None,
     };
 
-    /// Zen 4 (Raphael), table version 0x540004. The positions come from the library's sensor definitions,
-    /// not from a measurement here. The limits are not defined there, so they stay empty.
+    /// Zen 4 (Raphael), table version 0x540004 and the versions in [`RAPHAEL_SAME_HEAD`]. The positions come from
+    /// the library's sensor definitions, not from a measurement here. The limits are not defined there, so they stay
+    /// empty.
     pub const ZEN4: Layout = Layout {
         name: "Zen 4",
         verified: false,
@@ -202,14 +208,24 @@ pub mod pm {
         edc_now: Some(49),
         temp_limit: None,
         temp_now: Some(11),
+        vcore_now: Some(47),
     };
+
+    /// The Raphael table versions whose first 70 entries sit where they sit in 0x540004. The library's own offset
+    /// table puts the fabric, memory and SoC voltage readings (entries 52 and 70 on) at the same place in every one
+    /// of them, so nothing was inserted before them, and the readings this program takes (3 to 49) did not move.
+    /// 0x540208 moves those offsets by one entry, so where its first readings sit is not known and it has no layout.
+    pub const RAPHAEL_SAME_HEAD: [u32; 13] = [
+        0x54_0000, 0x54_0001, 0x54_0002, 0x54_0003, 0x54_0004, 0x54_0005, 0x54_0100, 0x54_0101,
+        0x54_0102, 0x54_0103, 0x54_0104, 0x54_0105, 0x54_0108,
+    ];
 
     /// The layout for a table version, or `None` when it is not known. `None` is the point: reading
     /// another generation's positions anyway is what once produced zeros on a Zen 4 part.
     pub fn layout_for(version: u32) -> Option<Layout> {
         if version & 0xFFFF_0000 == 0x0038_0000 {
             Some(ZEN3)
-        } else if version == 0x0054_0004 {
+        } else if RAPHAEL_SAME_HEAD.contains(&version) {
             Some(ZEN4)
         } else {
             None
@@ -226,6 +242,11 @@ pub mod pm {
         (v.is_finite() && (1.0..=125.0).contains(&v)).then_some(v)
     }
 
+    /// A core voltage: no desktop part runs below 0.2 V or above 2 V.
+    pub fn volts(v: f32) -> Option<f32> {
+        (v.is_finite() && (0.2..=2.0).contains(&v)).then_some(v)
+    }
+
     #[derive(Debug, Clone, Copy, Default, PartialEq)]
     pub struct Snapshot {
         pub ppt_limit: Option<f32>,
@@ -236,6 +257,7 @@ pub mod pm {
         pub edc_now: Option<f32>,
         pub temp_limit: Option<f32>,
         pub temp_now: Option<f32>,
+        pub vcore_now: Option<f32>,
     }
 
     impl Snapshot {
@@ -257,6 +279,7 @@ pub mod pm {
                 self.edc_now,
                 self.temp_limit,
                 self.temp_now,
+                self.vcore_now,
             ]
             .into_iter()
             .flatten()
@@ -281,6 +304,7 @@ pub mod pm {
                 edc_now: at(self.edc_now, reading),
                 temp_limit: at(self.temp_limit, temperature),
                 temp_now: at(self.temp_now, temperature),
+                vcore_now: at(self.vcore_now, volts),
             })
         }
     }
@@ -299,6 +323,44 @@ pub mod pm {
             0x620205 => 0x994,
             _ => return None,
         })
+    }
+}
+
+/// The control temperature (Tctl) every Zen generation publishes in its THM register, read over SMN. It does not
+/// depend on the PM table, so it is there where that table's layout is not known. Address, bits and offsets are the
+/// vendored library's (`GetCpuTemperature`), which follows the Linux k10temp driver.
+pub mod thermal {
+    /// THM_TCON_CUR_TMP.
+    pub const CUR_TEMP: u32 = 0x0005_9800;
+    /// Bit 19: the reading counts from -49 °C instead of from 0.
+    const RANGE_SEL: u32 = 0x0008_0000;
+
+    /// Tctl in °C: bits 31:21 in steps of 1/8 °C.
+    pub fn tctl(raw: u32) -> f32 {
+        let t = (raw >> 21) as f32 * 0.125;
+        if raw & RANGE_SEL != 0 {
+            t - 49.0
+        } else {
+            t
+        }
+    }
+
+    /// The amount a few early models add to Tctl on top of the real temperature, by processor name.
+    pub fn offset(name: &str) -> f32 {
+        if name.contains("2700X") {
+            -10.0
+        } else if ["1600X", "1700X", "1800X"].iter().any(|m| name.contains(m)) {
+            -20.0
+        } else if name.contains("Threadripper 19") || name.contains("Threadripper 29") {
+            -27.0
+        } else {
+            0.0
+        }
+    }
+
+    /// The temperature from the raw register, or `None` when it is not believable.
+    pub fn celsius(raw: u32, name: &str) -> Option<f32> {
+        super::pm::temperature(tctl(raw) + offset(name))
     }
 }
 
@@ -465,6 +527,11 @@ mod tests {
     fn a_known_table_version_has_a_layout_and_an_unknown_one_does_not() {
         assert_eq!(pm::layout_for(0x0038_0805).map(|l| l.name), Some("Zen 3"));
         assert_eq!(pm::layout_for(0x0054_0004).map(|l| l.name), Some("Zen 4"));
+        // Newer Raphael firmware: same first entries in the library's offset table.
+        assert_eq!(pm::layout_for(0x0054_0108).map(|l| l.name), Some("Zen 4"));
+        assert_eq!(pm::layout_for(0x0054_0104).map(|l| l.name), Some("Zen 4"));
+        // Its offsets moved by one entry: no layout rather than a guess.
+        assert!(pm::layout_for(0x0054_0208).is_none());
         assert!(pm::layout_for(0x0062_0205).is_none());
         assert!(pm::layout_for(0).is_none());
     }
@@ -502,6 +569,33 @@ mod tests {
         assert!(pm::ZEN3.read(&[1.0; 5]).is_none());
         assert!(pm::ZEN4.read(&[1.0; 49]).is_none());
         assert!(pm::ZEN4.read(&[1.0; 50]).is_some());
+    }
+
+    #[test]
+    fn the_zen4_layout_reads_the_core_voltage_and_rejects_a_wrong_one() {
+        let mut table = vec![0.0f32; 60];
+        table[47] = 1.25;
+        assert_eq!(pm::ZEN4.read(&table).unwrap().vcore_now, Some(1.25));
+        table[47] = 63.0;
+        assert_eq!(pm::ZEN4.read(&table).unwrap().vcore_now, None);
+        assert_eq!(pm::ZEN3.read(&[1.0; 16]).unwrap().vcore_now, None);
+    }
+
+    #[test]
+    fn the_thm_register_gives_the_control_temperature() {
+        // 500 eighths of a degree.
+        assert_eq!(thermal::tctl(500 << 21), 62.5);
+        // The same with the range bit: counted from -49 °C.
+        assert_eq!(thermal::tctl((500 << 21) | 0x8_0000), 13.5);
+        let name = "AMD Ryzen 5 7600X 6-Core Processor";
+        assert_eq!(thermal::celsius(500 << 21, name), Some(62.5));
+        // A 2700X reports 10 °C more than it is.
+        assert_eq!(
+            thermal::celsius(500 << 21, "AMD Ryzen 7 2700X Eight-Core Processor"),
+            Some(52.5)
+        );
+        // Nothing in the register is no temperature.
+        assert_eq!(thermal::celsius(0, name), None);
     }
 
     #[test]

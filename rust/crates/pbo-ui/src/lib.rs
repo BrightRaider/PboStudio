@@ -1,5 +1,5 @@
 //! The look of PboStudio for egui (ADR-0009): amber accent, soft gradients, glass-edged cards, the system's own Segoe
-//! UI. Written against the values in `docs/design.md`; nothing is copied from any other program.
+//! UI. The values stand below (`Palette`, the radii and text sizes); nothing is copied from any other program.
 //!
 //! Nothing here knows about the processor or the plan. A widget takes what it shows and returns what the person did.
 //!

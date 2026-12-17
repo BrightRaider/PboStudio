@@ -6,7 +6,19 @@
 use super::*;
 
 /// The names `pbo gui-preview` knows.
-pub const PREVIEWS: [&str; 22] = [
+pub const PREVIEWS: [&str; 32] = [
+    // Another PboStudio is testing.
+    "elsewhere",
+    // The settings page of Driver & Engines.
+    "settings",
+    // The first start: the driver and a test program are missing.
+    "first",
+    // A crash in daily use that Windows has named cores for.
+    "crash",
+    // The proof goes on, round after round; stopped; and the computer about to go off.
+    "proving",
+    "provenrounds",
+    "goingoff",
     // After a crash, while Auto is about to go on by itself: the countdown in the window.
     "continuing",
     // The real constructor and a scripted short run through the window: needs administrator rights.
@@ -25,6 +37,10 @@ pub const PREVIEWS: [&str; 22] = [
     "stopping",
     "result",
     "halted",
+    "autodone",
+    "autofailed",
+    // A run an agent has started, with the switch on.
+    "agent",
     "notelevated",
     "telemetry",
     "log",
@@ -55,9 +71,8 @@ pub(super) struct Shot {
     /// to do or the time is up, and takes a picture in the middle of a run and one at the end. Needs administrator rights
     /// or a helper, and it writes to the processor the way Auto does: only for an explicit check.
     live_auto: bool,
-    /// What the Auto scenario has done so far.
+    /// The last step of the Auto scenario there is a picture of.
     auto_starts: u32,
-    auto_mid_requested: bool,
     auto_final_requested: bool,
     /// The file the picture that was asked for goes to.
     pending_path: Option<String>,
@@ -89,95 +104,81 @@ impl Shot {
 }
 
 impl App {
-    /// The Auto scenario, one frame of it. The window starts Auto the way a click on Start does; a phase that has ended
-    /// is dismissed the way a click on Done does, and the next one is started, until Auto has nothing left that it
-    /// recommends or 45 minutes are up. It says what happens on its standard output.
+    /// The Auto scenario, one frame of it: Auto is started the way a click on Start does it and then only watched, through its
+    /// steps to the result page, or until the minutes are up. It says what happens on its standard output and takes a picture of
+    /// each step and of the end.
     fn drive_live_auto(&mut self, ctx: &egui::Context) {
         let Some(shot) = &self.shot else {
             return;
         };
-        let (frames, starts, mid_done, final_done) = (
-            shot.frames,
-            shot.auto_starts,
-            shot.auto_mid_requested,
-            shot.auto_final_requested,
-        );
+        let (frames, pictures, closing) =
+            (shot.frames, shot.auto_starts, shot.auto_final_requested);
         let began = shot.run_started.unwrap_or_else(Instant::now);
-        let running = matches!(
-            self.state,
-            State::Preparing | State::Running { .. } | State::Stopping
-        );
-        let ended = matches!(self.state, State::Finished | State::Halted(_));
-
+        let wanted = |name: &str| std::env::var(name).ok();
         if frames == 3 {
             // The cores to run on: `PBO_LIVE_AUTO_CORES=0,1,4`, else core 1 alone.
-            self.plan.cores = std::env::var("PBO_LIVE_AUTO_CORES")
-                .ok()
+            self.plan.cores = wanted("PBO_LIVE_AUTO_CORES")
                 .map(|v| {
                     v.split(',')
-                        .filter_map(|c| c.trim().parse::<usize>().ok())
+                        .filter_map(|c| c.trim().parse().ok())
                         .collect::<Vec<_>>()
                 })
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| vec![1]);
+            self.none_selected = false;
             self.intensity = Intensity::Fast;
-            println!("auto: starting run 1 on core 1, fast");
-            self.start_auto();
+            self.at_the_end = AtTheEnd::Nothing;
+            println!(
+                "auto: starting on cores {:?}, fast; they hold {:?}",
+                self.plan.cores, self.held
+            );
+            self.begin_auto();
             if let Some(s) = &mut self.shot {
                 s.run_started = Some(Instant::now());
-                s.auto_starts = 1;
             }
             return;
         }
-        let minutes: u64 = std::env::var("PBO_LIVE_AUTO_MINUTES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(45);
-        if began.elapsed() > Duration::from_secs(minutes * 60) && !final_done {
-            println!("auto: the {minutes} minutes are up, stopping");
-            self.stop_run();
-            if let Some(s) = &mut self.shot {
-                s.auto_final_requested = true;
-            }
+        if frames < 3 || closing {
             return;
         }
-        // A picture in the middle of the first run.
-        if running && !mid_done && starts >= 1 && began.elapsed() >= Duration::from_secs(40) {
-            println!("auto: picture in the middle of the run");
-            if let Some(s) = &mut self.shot {
-                s.auto_mid_requested = true;
-                s.pending_path = Some(s.path.replace(".png", "-running.png"));
+        let picture = |app: &mut App, name: String, last: bool| {
+            if let Some(s) = &mut app.shot {
+                s.pending_path = Some(s.path.replace(".png", &format!("-{name}.png")));
+                s.closing = last;
+                s.auto_final_requested = last;
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+        };
+        // A picture of each step, a little after it has begun.
+        let step = self.run_phase;
+        let running = matches!(self.state, State::Running { .. });
+        if running && step > pictures && self.test_began.elapsed() > Duration::from_secs(20) {
+            println!(
+                "auto: step {step}, testing {:?}, the cores hold {:?}",
+                self.current, self.held
+            );
+            if let Some(s) = &mut self.shot {
+                s.auto_starts = step;
+            }
+            picture(self, format!("step{step}"), false);
             return;
         }
-        if ended && !final_done {
-            println!("auto: run {starts} ended: {:?}", self.state);
-            self.command(Command::Dismiss);
-            self.refresh();
-            let next = self.campaign_view();
-            let more = starts < 3
-                && next
-                    .as_ref()
-                    .is_some_and(|v| v.step.action != pbo_core::campaign::Action::OpenSetup);
-            if more {
-                println!(
-                    "auto: starting run {}: stage {:?}",
-                    starts + 1,
-                    next.map(|v| v.step.stage)
-                );
-                self.start_auto();
-                if let Some(s) = &mut self.shot {
-                    s.auto_starts = starts + 1;
-                }
-            } else {
-                println!("auto: nothing more to start, final picture");
-                if let Some(s) = &mut self.shot {
-                    s.auto_final_requested = true;
-                    s.closing = true;
-                }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
-            }
+        let over = matches!(self.state, State::Finished | State::Halted(_)) && self.carry.is_none();
+        if over {
+            println!(
+                "auto: over: {:?}, {:?}, {} round(s) of the proof; the cores hold {:?}",
+                self.state, self.auto_end, self.rounds, self.held
+            );
+            picture(self, "end".into(), true);
+            return;
+        }
+        let minutes: u64 = wanted("PBO_LIVE_AUTO_MINUTES")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(45);
+        if began.elapsed() > Duration::from_secs(minutes * 60) && Controls::of(&self.state).can_stop
+        {
+            println!("auto: the {minutes} minutes are up, stopping");
+            self.stop_run();
         }
     }
 
@@ -211,8 +212,8 @@ impl App {
     }
 
     /// An app in a given state with made-up numbers. Nothing is read from the processor or from disk.
-    fn for_preview(cc: &eframe::CreationContext, name: &str, dark: bool, german: bool) -> App {
-        ui::apply(&cc.egui_ctx, dark);
+    pub(super) fn for_preview(ctx: &egui::Context, name: &str, dark: bool, german: bool) -> App {
+        ui::apply(ctx, dark);
         let verified = name != "notchecked";
         let mut knowledge = Knowledge::new();
         for (core, best, bad) in [
@@ -242,10 +243,14 @@ impl App {
             .collect();
         let state = match name {
             "preparing" => State::Preparing,
-            "running" => State::Running { phase: 1, core: 4 },
+            "running" | "agent" | "proving" => State::Running {
+                phase: if name == "proving" { 3 } else { 1 },
+                core: 4,
+            },
             "stopping" => State::Stopping,
-            "result" => State::Finished,
-            "halted" => State::Halted(HaltReason::StoppedByPerson),
+            "result" | "autodone" | "autofailed" => State::Finished,
+            "goingoff" => State::Finished,
+            "halted" | "provenrounds" => State::Halted(HaltReason::StoppedByPerson),
             _ => State::Ready,
         };
         let mut plan = Plan::recommended();
@@ -272,6 +277,11 @@ impl App {
             auto_more: false,
             pending_continue: (name == "continuing").then(Vec::new),
             continue_deadline: (name == "continuing").then(|| Instant::now() + Duration::from_secs(45)),
+            run_left: matches!(name, "running" | "agent" | "proving")
+                .then(|| (Instant::now(), if name == "proving" { 872.0 } else { 7742.0 })),
+            run_tests: if name == "proving" { 5 } else { 6 },
+            run_tests_begun: if name == "proving" { 2 } else { 5 },
+            elsewhere: name == "elsewhere",
             run_cores: if name == "running" { 3 } else { 0 },
             run_seen: if name == "running" { vec![0, 1, 4] } else { Vec::new() },
             carry: None,
@@ -288,7 +298,8 @@ impl App {
                 _ => None,
             },
             show_bios: name == "bios",
-            show_setup: name == "setup" || name == "setupfailed",
+            show_setup: matches!(name, "setup" | "setupfailed" | "settings"),
+            setup_page: usize::from(name == "settings"),
             intensity: Intensity::Fast,
             next_phase: 0,
             run_phase: 1,
@@ -314,7 +325,7 @@ impl App {
             started_helper: false,
             waiting_for_helper: None,
             quit: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            info: if name == "notelevated" {
+            info: if name == "notelevated" || name == "first" {
                 None
             } else {
                 Some(MachineInfo {
@@ -338,7 +349,68 @@ impl App {
                 })
             },
             machine_error: None,
-            engine_found: true,
+            engine_found: name != "first",
+            ycruncher_found: true,
+            auto_end: match name {
+                "autodone" | "goingoff" => Some(AutoEnd::Proven),
+                "autofailed" => Some(AutoEnd::NotProven),
+                _ => None,
+            },
+            agent: None,
+            agent_allowed: name == "agent",
+            agent_acted: (name == "agent").then(Instant::now),
+            throttled: if matches!(name, "autodone" | "agent") {
+                [(0, Some(180)), (4, Some(250))].into()
+            } else {
+                BTreeMap::new()
+            },
+            run_by_agent: name == "agent",
+            theme_changed: false,
+            at_the_end: if name == "goingoff" {
+                AtTheEnd::ShutDown
+            } else {
+                AtTheEnd::Nothing
+            },
+            rounds: match name {
+                "proving" | "provenrounds" => 3,
+                "autodone" | "goingoff" => 1,
+                _ => 0,
+            },
+            kept: (name == "bios").then(|| crate::around::Result {
+                cpu: "AMD Ryzen 7 5800X3D 8-Core Processor".into(),
+                values: vec![-19, -25, -30, -30, -27, -30, -30, -30],
+                cores: (0..8).collect(),
+                rounds: 2,
+                at: "2026-12-17 14:20".into(),
+            }),
+            going_off: name == "goingoff",
+            webhook: String::new(),
+            restore_point: true,
+            crash: (name == "crash").then(|| crate::daily::Crash {
+                time: "2026-12-04T13:14:30.0Z".into(),
+                cores: vec![(0, -20), (4, -28)],
+                values_known: true,
+            }),
+            crash_search: None,
+            values_kept: Vec::new(),
+            platform: crate::platform::Platform {
+                memory_now: Some(if name == "setup" { 2133 } else { 3600 }),
+                memory_rated: Some(3600),
+                bios_date: Some((2024, 8, 21)),
+            },
+            last_try: Instant::now(),
+            preview_no_driver: name == "first",
+            bios_earlier: false,
+            run_from: match name {
+                "running" | "agent" => {
+                    let mut from = held.clone();
+                    for core in [0, 1, 4] {
+                        from[core] = 0;
+                    }
+                    Some(from)
+                }
+                _ => None,
+            },
             held,
             knowledge,
             state,
@@ -367,13 +439,14 @@ impl App {
             test_seconds: 60,
             current: Some((4, -28)),
             toast: None,
-            selftest: if name == "setup" { Some(Ok(())) } else { None },
+            selftest: if name == "settings" { Some(Ok(())) } else { None },
             setup_busy: None,
             setup_problem: (name == "setupfailed").then(|| format!("prime95: the file has SHA-256 {}, this version of pbo was made with {}. Not installed. The vendor may have published a newer build; if you want it anyway, run again with --accept-unverified.", "0".repeat(64), "1".repeat(64))),
             restore_busy: None,
             interrupted: name == "interrupted",
             edit: std::collections::BTreeMap::new(),
             logon_task: false,
+            logon_profile: false,
             logon_continue: false,
             readiness: if name == "advanced" {
                 use pbo_core::readiness::{Check, Item, Level};
@@ -426,6 +499,7 @@ impl App {
                     cores: vec![4],
                     seconds_per_test: 12,
                     search: Search::Off,
+                    isolate: false,
                     ..Plan::recommended()
                 };
                 self.start();
@@ -530,7 +604,7 @@ pub fn preview(args: &[String]) -> i32 {
             let mut app = if name == "live" || name == "live-run" || name == "live-auto" {
                 App::new(cc)
             } else {
-                App::for_preview(cc, &name, dark, german)
+                App::for_preview(&cc.egui_ctx, &name, dark, german)
             };
             let clicks = clicks.clone();
             app.shot = Some(Shot {
@@ -539,7 +613,6 @@ pub fn preview(args: &[String]) -> i32 {
                 live_run: name == "live-run",
                 live_auto: name == "live-auto",
                 auto_starts: 0,
-                auto_mid_requested: false,
                 auto_final_requested: false,
                 pending_path: None,
                 closing: false,

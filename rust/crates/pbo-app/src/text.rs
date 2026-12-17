@@ -80,7 +80,7 @@ texts! {
     StateStopped => ("Stopped", "Angehalten"),
     StateLimit => ("Stopped at a limit", "An einer Grenze angehalten"),
     StateInconclusive => ("Stopped: a test did not run", "Angehalten: ein Test lief nicht"),
-    SaveAsLogonProfile => ("Keep these values for logon", "Diese Werte für die Anmeldung behalten"),
+    SaveAsLogonProfile => ("Set at every logon", "Bei Anmeldung setzen"),
     Saved => ("Saved", "Gespeichert"),
     TheseCommandLine => ("The same on the command line", "Dasselbe in der Befehlszeile"),
     LogEmpty => ("Nothing has been logged in this session.", "In dieser Sitzung wurde noch nichts protokolliert."),
@@ -117,8 +117,8 @@ texts! {
     AutoMore => ("Fine-tuning", "Feineinstellung"),
     AutoLess => ("Back", "Zurück"),
     AutoContinuing => ("Carrying Auto on after the crash", "Auto macht nach dem Absturz weiter"),
-    AutoCarriedEnd => ("Auto has ended", "Auto ist zu Ende"),
-    BiosChangedSetAside => ("The BIOS changed since the values were learned ({old} → {new}): what was learned is set aside and the cores are measured again.", "Das BIOS hat sich geändert, seit die Werte gelernt wurden ({old} → {new}): das Gelernte ist beiseitegelegt, die Kerne werden neu gemessen."),
+    AutoNotProven => ("Auto ended early: the values are not proven", "Auto endete vorzeitig: die Werte sind nicht bewiesen"),
+    BiosChangedSetAside => ("The BIOS or the processor changed since the values were learned ({old} → {new}): what was learned is set aside and the cores are measured again.", "Das BIOS oder der Prozessor hat sich geändert, seit die Werte gelernt wurden ({old} → {new}): das Gelernte ist beiseitegelegt, die Kerne werden neu gemessen."),
     AutoContinueIn => ("Auto carries on in", "Auto macht weiter in"),
     AutoContinueBody => ("After the crash the proven values are back. Auto goes on where it stopped; stop it here if you do not want that.", "Nach dem Absturz sind die bewährten Werte zurückgeschrieben. Auto macht dort weiter, wo es stand; hier lässt es sich stoppen."),
     AutoContinueStop => ("Do not carry on", "Nicht weitermachen"),
@@ -126,7 +126,7 @@ texts! {
     AutoAfterCrash => ("Crash", "Absturz"),
     AutoWait => ("Wait", "Warten"),
     AutoCarryOn => ("Carry on", "Weitermachen"),
-    AutoAfterCrashTip => ("Carry on: after a crash the computer comes back, puts the proven values back and carries Auto on by itself after a countdown of a minute (stop it with: pbo resume --cancel), at most three times in a row. It uses the logon task.", "Weitermachen: nach einem Absturz kommt der Rechner zurück, stellt die bewährten Werte wieder her und macht nach einer Minute Wartezeit mit Auto von selbst weiter (anhalten mit: pbo resume --cancel), höchstens dreimal hintereinander. Es nutzt die Anmeldeaufgabe."),
+    AutoAfterCrashTip => ("Carry on: after a crash the computer comes back, puts the proven values back and carries Auto on by itself after a countdown of three minutes (stop it with: pbo resume --cancel), at most three times in a row. It uses the logon task.", "Weitermachen: nach einem Absturz kommt der Rechner zurück, stellt die bewährten Werte wieder her und macht nach drei Minuten Wartezeit mit Auto von selbst weiter (anhalten mit: pbo resume --cancel), höchstens dreimal hintereinander. Es nutzt die Anmeldeaufgabe."),
     AutoStartTip => ("How deep the search of a core that holds nothing yet begins. Most cores clear it; one that does not is taken back up.", "Wie tief die Suche bei einem Kern beginnt, der noch nichts hält. Die meisten Kerne halten ihn; einer, der ihn nicht hält, wird wieder hinaufgesucht."),
     AutoStep => ("Step", "Schritt"),
     AutoStepTip => ("How far the value moves with each test, in counts. Smaller steps find the limit more exactly and take more tests.", "Wie weit der Wert mit jedem Test sinkt, in Zählern. Kleinere Schritte treffen die Grenze genauer und brauchen mehr Tests."),
@@ -138,8 +138,8 @@ texts! {
     SetupLogonTask => ("Logon task", "Anmelde-Aufgabe"),
     SetupRemove => ("Remove", "Entfernen"),
     InterruptedTitle => ("The last run did not end", "Der letzte Lauf ist nicht zu Ende gegangen"),
-    InterruptedBody => ("The program was closed or the machine crashed in the middle of a test. The values the cores hold may be test values. This puts every core back to what it was proven to hold, and notes a crash against the core that was under test.", "Das Programm wurde geschlossen oder der Rechner ist mitten in einem Test abgestürzt. Die Werte der Kerne können Testwerte sein. Das schreibt jeden Kern auf seinen bewährten Wert zurück und vermerkt einen Absturz beim getesteten Kern."),
-    InterruptedRestore => ("Put the proven values back", "Bewährte Werte zurückschreiben"),
+    InterruptedBody => ("The program was closed or the machine crashed in the middle of a test. The values the cores hold may be test values. This gives every core back what it is to hold, and notes a crash against its core.", "Das Programm wurde geschlossen oder der Rechner ist mitten in einem Test abgestürzt. Die Werte der Kerne können Testwerte sein. Das gibt jedem Kern zurück, was er halten soll, und vermerkt einen Absturz bei seinem Kern."),
+    InterruptedRestore => ("Put the values back", "Werte zurückschreiben"),
     PlanExplainSearch => ("Start looks for the deepest Curve Optimizer value each core keeps stable: it tests one core at a time and steps the value down until the core fails, then settles on the last value that held, with some headroom. Values are applied live and are gone after a restart; nothing is written to the BIOS.", "Start sucht für jeden Kern den tiefsten Curve-Optimizer-Wert, der stabil bleibt: Ein Kern nach dem anderen wird getestet und der Wert Schritt für Schritt gesenkt, bis der Kern durchfällt. Dann gilt der letzte Wert, der hielt, mit etwas Abstand. Die Werte wirken sofort und sind nach einem Neustart weg; ins BIOS wird nichts geschrieben."),
     PlanExplainCheck => ("Start tests each core at the value it holds now and changes nothing.", "Start testet jeden Kern bei dem Wert, den er jetzt hat, und ändert nichts."),
     ValueUnderTest => ("Value under test", "Getesteter Wert"),
@@ -180,7 +180,11 @@ texts! {
     LabelPower => ("PPT", "PPT"),
     LabelTdc => ("TDC", "TDC"),
     LabelEdc => ("EDC", "EDC"),
-    WatchdogActive => ("WATCHDOG: monitoring active", "WÄCHTER: Überwachung aktiv"),
+    WatchdogActive => ("WATCHDOG: active", "WÄCHTER: aktiv"),
+    AgentName => ("Agent", "Agent"),
+    RunningByAgent => ("Running, started by the agent", "Läuft, vom Agenten gestartet"),
+    AgentTip => ("Click to switch. Off: an agent connected with pbo mcp can read everything and change nothing. On: it can do everything you can do here: start and stop runs, set values, change settings. Off again at every start.", "Klicken zum Umschalten. Aus: Ein über pbo mcp verbundener Agent kann alles lesen und nichts ändern. An: Er kann alles, was man hier kann: Läufe starten und anhalten, Werte setzen, Einstellungen ändern. Nach jedem Start wieder aus."),
+    LogonFolderWarning => (r"The logon task starts this file with full rights. In this folder other programs may be able to replace it, and would get those rights at the next logon. A folder under C:\Program Files prevents that.", r"Die Anmeldeaufgabe startet diese Datei mit vollen Rechten. In diesem Ordner könnten andere Programme sie austauschen und bekämen diese Rechte bei der nächsten Anmeldung. Ein Ordner unter C:\Programme verhindert das."),
     WatchdogReady => ("WATCHDOG: ready", "WÄCHTER: bereit"),
     WatchdogNoHelper => ("WATCHDOG: no processor access", "WÄCHTER: kein Prozessorzugriff"),
     SystemOk => ("System OK", "System in Ordnung"),
@@ -224,7 +228,9 @@ texts! {
     OnErrorSkip => ("Skip core", "Kern aus"),
     OnErrorStop => ("Stop", "Anhalten"),
     OnErrorTip => ("What a test of the held values does when a core fails: test it again next round, leave it out of the later rounds, or end the run. A search is not affected: failing is how it finds the edge.", "Was ein Test bei den gehaltenen Werten tut, wenn ein Kern durchfällt: ihn in der nächsten Runde noch einmal testen, ihn in den späteren Runden auslassen oder den Lauf beenden. Eine Suche ist nicht betroffen: Durchfallen ist ihr Weg zur Grenze."),
-    AdvSound => ("Sound at an error and at the end", "Ton bei Fehler und am Ende"),
+    AdvSound => ("Sound", "Ton"),
+    SetupPageParts => ("Programs", "Programme"),
+    SetupPageSettings => ("Settings", "Einstellungen"),
     SoundTip => ("The sound of the system: one when a core fails in a test of the held values, one when the run is over.", "Der Systemton: einer, wenn ein Kern bei einem Test der gehaltenen Werte durchfällt, einer, wenn der Lauf zu Ende ist."),
     OrderPairs => ("Pairs", "Paare"),
     SecondsAuto => ("Auto", "Auto"),
@@ -287,6 +293,51 @@ Die Werte im UEFI überstehen einen Neustart, die Live-Werte nicht. Wie die Kern
     RunningTitle => ("Running", "Läuft"),
     StartedToast => ("Started", "Gestartet"),
     PlanCustomRun => ("Run this plan", "Diesen Plan ausführen"),
+    LeftAtMost => ("left at most", "noch höchstens"),
+    NearlyDone => ("nearly done", "gleich fertig"),
+    ElsewhereTitle => ("Another PboStudio is testing", "Ein anderes PboStudio testet gerade"),
+    ElsewhereBody => ("The values on the left are its test values, not yours. They come back when it is done. Nothing can be started here until then.", "Die Werte links sind seine Testwerte, nicht Ihre. Sie kommen zurück, wenn es fertig ist. Bis dahin lässt sich hier nichts starten."),
+    FirstTitle => ("Set up once, then press Start", "Einmal einrichten, dann nur noch Start"),
+    FirstBody => ("Three free programs are needed. One button gets them all.", "Drei kostenlose Programme werden gebraucht. Ein Knopf holt sie alle."),
+    FirstDriver => ("Driver: reads and sets the values of the processor", "Treiber: liest und setzt die Werte des Prozessors"),
+    FirstPrime95 => ("Test program", "Testprogramm"),
+    FirstYCruncher => ("Second test program", "Zweites Testprogramm"),
+    FirstSource => ("From the makers' own sites, each file checked before it is used.", "Von den Seiten der Hersteller, jede Datei vor der Benutzung geprüft."),
+    FirstInstaller => ("The installer of PawnIO has a window of its own: confirm it and click Install there. Everything else goes by itself.", "Der Installer von PawnIO hat ein eigenes Fenster: dort bestätigen und auf Install klicken. Alles andere geht von selbst."),
+    SetupEverything => ("Set everything up", "Alles einrichten"),
+    SetupRunning => ("Setting up …", "Wird eingerichtet …"),
+    NoProcessorTitle => ("The processor cannot be reached", "Der Prozessor ist nicht erreichbar"),
+    CrashTitle => ("The computer crashed in daily use", "Der Rechner ist im Alltag abgestürzt"),
+    CrashRemember => ("Remember as unstable", "Als instabil merken"),
+    CrashIgnore => ("Ignore", "Ignorieren"),
+    CrashRemembered => ("Remembered. Auto takes these cores back up.", "Gemerkt. Auto nimmt diese Kerne wieder hoch."),
+    AtTheEnd => ("At the end", "Am Ende"),
+    AtTheEndTip => ("When Auto has proven the values. Go on: the proof runs on with other loads each round, until you stop it or a core fails; good for a night. Off: the computer is switched off, with two minutes to stop that.", "Wenn Auto die Werte bewiesen hat. Weiter prüfen: Der Beweis läuft mit jeder Runde anderen Lasten weiter, bis Sie anhalten oder ein Kern versagt; gut für eine Nacht. Ausschalten: Der Rechner geht aus, zwei Minuten lang lässt sich das stoppen."),
+    EndNothing => ("Nothing", "Nichts"),
+    EndKeepProving => ("Go on", "Weiter prüfen"),
+    EndShutDown => ("Switch off", "Ausschalten"),
+    GoOnProving => ("Go on proving", "Weiter prüfen"),
+    GoOnProvingTip => ("More rounds of the proof with other loads, until you stop it. The values stay.", "Weitere Runden des Beweises mit anderen Lasten, bis Sie anhalten. Die Werte bleiben."),
+    GoingOff => ("The computer is switched off in two minutes", "Der Rechner geht in zwei Minuten aus"),
+    GoingOffStop => ("Leave it on", "Anlassen"),
+    SavePage => ("Save as a page", "Als Seite speichern"),
+    SavePageTip => ("The result as a page to keep or to show: result.html in the folder of the runs.", "Das Ergebnis als Seite zum Aufheben oder Zeigen: result.html im Ordner der Läufe."),
+    PageSaved => ("Saved: result.html", "Gespeichert: result.html"),
+    PageNotSaved => ("The page could not be saved", "Die Seite konnte nicht gespeichert werden"),
+    BiosNow => ("Held now", "Jetzt gesetzt"),
+    BiosEarlier => ("Last result", "Letztes Ergebnis"),
+    SetAgain => ("Set these again", "Wieder setzen"),
+    InfoMemory => ("Memory", "Arbeitsspeicher"),
+    MemoryProfileOff => ("EXPO/XMP off", "EXPO/XMP aus"),
+    BiosOld => ("older than a year", "älter als ein Jahr"),
+    RestorePoint => ("Restore point before values are changed", "Wiederherstellungspunkt, bevor Werte geändert werden"),
+    RestorePointTip => ("A restore point of Windows, at most one a day. A crash at the wrong moment can damage files; with it Windows can be taken back.", "Ein Wiederherstellungspunkt von Windows, höchstens einer am Tag. Ein Absturz im falschen Moment kann Dateien beschädigen; damit lässt sich Windows zurücksetzen."),
+    Webhook => ("Message to", "Nachricht an"),
+    WebhookTip => ("The address of a Discord webhook, or of anything that takes the same. It gets a message when Auto ends. Empty: nothing is sent.", "Die Adresse eines Discord-Webhooks oder von etwas Gleichwertigem. Sie bekommt eine Nachricht, wenn Auto endet. Leer: Es wird nichts gesendet."),
+    Isolate => ("The other cores at 0 meanwhile", "Die anderen Kerne solange auf 0"),
+    IsolateTip => ("An error can then only come from the core under test. The others get their values back afterwards.", "Ein Fehler kann dann nur vom getesteten Kern kommen. Die anderen bekommen ihre Werte danach zurück."),
+    PauseBetween => ("Pause", "Pause"),
+    PauseBetweenTip => ("Rest between two cores, so that the next one starts cool.", "Ruhe zwischen zwei Kernen, damit der nächste kühl beginnt."),
 }
 
 /// `Plan: all cores, about 26:05 at most` as a format, not a guess.
@@ -307,6 +358,24 @@ pub fn adjusted(lang: Lang, parts: usize) -> String {
     }
 }
 
+/// Why the window did not open, for a message box: the window is drawn with OpenGL, and a graphics driver whose OpenGL
+/// part is damaged (often after a crash or an update) cannot give it one. The command line works without it.
+pub fn window_failed(lang: Lang, error: &str) -> String {
+    match lang {
+        Lang::En => format!(
+            "PboStudio could not open its window: {error}\n\nThe window is drawn with OpenGL, which comes from the graphics driver. \
+             This usually means the driver is damaged, often after a crash or an update. Reinstalling it (with DDU, the \
+             Display Driver Uninstaller) helps.\n\nThe command line works without the window, for example: pbo auto"
+        ),
+        Lang::De => format!(
+            "PboStudio konnte sein Fenster nicht öffnen: {error}\n\nDas Fenster wird mit OpenGL gezeichnet, das vom \
+             Grafiktreiber kommt. Meist ist der Treiber beschädigt, oft nach einem Absturz oder einem Update. Ihn neu zu \
+             installieren (mit DDU, dem Display Driver Uninstaller) hilft.\n\nDie Kommandozeile geht auch ohne Fenster, \
+             zum Beispiel: pbo auto"
+        ),
+    }
+}
+
 /// What to say after a value was written and read back.
 pub fn core_set_result(lang: Lang, core: usize, asked: i32, held: i32) -> String {
     match (lang, asked == held) {
@@ -314,6 +383,166 @@ pub fn core_set_result(lang: Lang, core: usize, asked: i32, held: i32) -> String
         (Lang::En, false) => format!("Core {core}: asked for {asked}, the processor keeps {held}"),
         (Lang::De, true) => format!("Kern {core}: jetzt {held}"),
         (Lang::De, false) => format!("Kern {core}: verlangt {asked}, der Prozessor behält {held}"),
+    }
+}
+
+/// What it cost that the processor was at its temperature limit, and what the person can do for more performance; none when it
+/// was not. `cores` holds the clock each core lost, in MHz, where it could be measured.
+pub fn throttled(
+    lang: Lang,
+    cores: &std::collections::BTreeMap<usize, Option<u32>>,
+) -> Option<String> {
+    if cores.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = cores.keys().map(usize::to_string).collect();
+    let one = names.len() == 1;
+    let names = names.join(", ");
+    let lost = cores.values().flatten().copied().max();
+    Some(match lang {
+        Lang::En => {
+            let clock = match lost {
+                Some(0) => "kept the clock".to_string(),
+                Some(mhz) => format!("ran up to {mhz} MHz slower there"),
+                None => "ran slower there".to_string(),
+            };
+            format!(
+                "Temperature limit reached: core{} {names} {clock}. Better cooling gives more performance: a faster fan curve, more air through the case, a cooler that sits tight with fresh thermal paste.",
+                if one { "" } else { "s" }
+            )
+        }
+        Lang::De => {
+            let clock = match (lost, one) {
+                (Some(0), true) => "hielt den Takt".to_string(),
+                (Some(0), false) => "hielten den Takt".to_string(),
+                (Some(mhz), true) => format!("lief dort bis zu {mhz} MHz langsamer"),
+                (Some(mhz), false) => format!("liefen dort bis zu {mhz} MHz langsamer"),
+                (None, true) => "lief dort langsamer".to_string(),
+                (None, false) => "liefen dort langsamer".to_string(),
+            };
+            format!(
+                "Temperaturgrenze erreicht: Kern {names} {clock}. Bessere Kühlung bringt mehr Leistung: Lüfterkurve schneller, mehr Luft im Gehäuse, Kühler fest und mit frischer Wärmeleitpaste."
+            )
+        }
+    })
+}
+
+/// What Windows says about a crash in daily use.
+pub fn crash(lang: Lang, when: &str, cores: &[(usize, i32)], values_known: bool) -> String {
+    let list: Vec<String> = cores
+        .iter()
+        .map(|(core, value)| match lang {
+            Lang::En => format!("core {core} at {value}"),
+            Lang::De => format!("Kern {core} bei {value}"),
+        })
+        .collect();
+    let list = list.join(", ");
+    match (lang, values_known) {
+        (Lang::En, true) => format!("{when}: Windows named {list}."),
+        (Lang::De, true) => format!("{when}: Windows nannte {list}."),
+        (Lang::En, false) => format!("{when}: Windows named {list}. These are the values of today; what was set then is not known."),
+        (Lang::De, false) => format!("{when}: Windows nannte {list}. Das sind die Werte von heute; was damals gesetzt war, ist nicht bekannt."),
+    }
+}
+
+fn round_word(lang: Lang, n: u32) -> &'static str {
+    match (lang, n) {
+        (Lang::En, 1) => "round",
+        (Lang::En, _) => "rounds",
+        (Lang::De, 1) => "Runde",
+        (Lang::De, _) => "Runden",
+    }
+}
+
+/// While the proof goes on: what it has shown so far.
+pub fn rounds_so_far(lang: Lang, n: u32) -> String {
+    let word = round_word(lang, n);
+    match lang {
+        Lang::En => format!("The values have held {n} {word} of the proof"),
+        Lang::De => format!("Die Werte hielten bisher {n} {word} des Beweises"),
+    }
+}
+
+/// The cores a result is about: "every core", or which ones when it was not all of them.
+pub fn who(lang: Lang, cores: &[usize], total: usize) -> String {
+    if cores.is_empty() || cores.len() >= total {
+        return match lang {
+            Lang::En => "every core",
+            Lang::De => "jeder Kern",
+        }
+        .to_string();
+    }
+    let list: Vec<String> = cores.iter().map(usize::to_string).collect();
+    match (lang, list.len()) {
+        (Lang::En, 1) => format!("core {}", list[0]),
+        (Lang::En, _) => format!("cores {}", list.join(", ")),
+        (Lang::De, 1) => format!("Kern {}", list[0]),
+        (Lang::De, _) => format!("Kerne {}", list.join(", ")),
+    }
+}
+
+/// The headline when Auto has proven the values of `cores`, out of `total`.
+pub fn rounds_held(lang: Lang, n: u32, cores: &[usize], total: usize) -> String {
+    let who = who(lang, cores, total);
+    let word = round_word(lang, n);
+    let some = !cores.is_empty() && cores.len() < total;
+    match (lang, n) {
+        (Lang::En, 0 | 1) => format!("Auto is done: {who} held under every load"),
+        (Lang::En, _) => format!("Proven: {who} held {n} {word} under every load"),
+        (Lang::De, 0 | 1) if some && cores.len() > 1 => {
+            format!("Auto ist fertig: {who} haben unter jeder Last gehalten")
+        }
+        (Lang::De, 0 | 1) => format!("Auto ist fertig: {who} hat unter jeder Last gehalten"),
+        (Lang::De, _) if some && cores.len() > 1 => {
+            format!("Bewiesen: {who} hielten {n} {word} unter jeder Last")
+        }
+        (Lang::De, _) => format!("Bewiesen: {who} hielt {n} {word} unter jeder Last"),
+    }
+}
+
+/// When an earlier result was proven.
+pub fn proven_at(lang: Lang, at: &str, rounds: u32, cores: &[usize], total: usize) -> String {
+    let word = round_word(lang, rounds);
+    let who = who(lang, cores, total);
+    match lang {
+        Lang::En => format!("Proven on {at}: {who}, {rounds} {word}"),
+        Lang::De => format!("Bewiesen am {at}: {who}, {rounds} {word}"),
+    }
+}
+
+/// The speed of the memory, and what it is made for where that is more.
+pub fn memory(lang: Lang, now: Option<u32>, rated: Option<u32>) -> Option<String> {
+    let now = now?;
+    Some(match (lang, rated.filter(|r| *r > now + 200)) {
+        (_, None) => format!("{now} MT/s"),
+        (Lang::En, Some(r)) => format!("{now} MT/s, made for {r}"),
+        (Lang::De, Some(r)) => format!("{now} MT/s, gebaut für {r}"),
+    })
+}
+
+/// Before the first Auto: the memory runs below what it is made for.
+pub fn memory_note(lang: Lang, now: &Option<u32>, rated: &Option<u32>) -> String {
+    let (now, rated) = (now.unwrap_or(0), rated.unwrap_or(0));
+    match lang {
+        Lang::En => format!("Your memory runs at {now} instead of {rated} MT/s. Turn EXPO/XMP on in the BIOS before Auto: it brings more than the curve, and the curve has to hold with it."),
+        Lang::De => format!("Ihr Arbeitsspeicher läuft mit {now} statt {rated} MT/s. Schalten Sie EXPO/XMP im BIOS vor Auto ein: Das bringt mehr als die Kurve, und die Kurve muss damit halten."),
+    }
+}
+
+/// "15 s", or that there is none.
+pub fn seconds(lang: Lang, n: u32) -> String {
+    match (lang, n) {
+        (Lang::En, 0) => "none".to_string(),
+        (Lang::De, 0) => "keine".to_string(),
+        _ => format!("{n} s"),
+    }
+}
+
+/// "test 2 of 5": how far a step is through its tests.
+pub fn test_of(lang: Lang, n: u32, total: u32) -> String {
+    match lang {
+        Lang::En => format!("test {n} of {total}"),
+        Lang::De => format!("Test {n} von {total}"),
     }
 }
 
@@ -532,6 +761,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_result_names_the_cores_when_it_was_not_all_of_them() {
+        assert_eq!(
+            rounds_held(Lang::De, 1, &[], 8),
+            "Auto ist fertig: jeder Kern hat unter jeder Last gehalten"
+        );
+        assert_eq!(
+            rounds_held(Lang::De, 1, &[2], 8),
+            "Auto ist fertig: Kern 2 hat unter jeder Last gehalten"
+        );
+        assert_eq!(
+            rounds_held(Lang::En, 3, &[0, 2], 8),
+            "Proven: cores 0, 2 held 3 rounds under every load"
+        );
+        assert!(rounds_held(Lang::De, 2, &[0, 2], 8).contains("Kerne 0, 2 hielten 2 Runden"));
+    }
+
+    #[test]
+    fn the_temperature_note_names_the_cores_the_clock_and_what_to_do() {
+        use std::collections::BTreeMap;
+        assert_eq!(throttled(Lang::De, &BTreeMap::new()), None);
+        let one = throttled(Lang::De, &[(3, Some(250))].into()).unwrap();
+        assert!(
+            one.contains("Kern 3 lief dort bis zu 250 MHz langsamer"),
+            "{one}"
+        );
+        let two = throttled(Lang::En, &[(0, None), (3, Some(90))].into()).unwrap();
+        assert!(two.contains("cores 0, 3 ran up to 90 MHz slower"), "{two}");
+        assert!(two.contains("cooling"));
+    }
+
+    #[test]
     fn no_text_is_empty_and_no_translation_is_a_copy_by_accident() {
         // Where English and German are the same on purpose: names, abbreviations, one word that is shared.
         let allow_equal = [
@@ -552,6 +812,8 @@ mod tests {
             Key::AdvPageTest,
             Key::SecondsAuto,
             Key::YcSetCurve,
+            Key::AgentName,
+            Key::PauseBetween,
         ];
         for k in Key::ALL {
             let (en, de) = (tr(Lang::En, *k), tr(Lang::De, *k));

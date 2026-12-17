@@ -114,7 +114,7 @@ Vor einem langen Lauf, auf Wunsch und automatisch ab einer einstellbaren Dauer. 
 Ein Knopf, etwa zwei Minuten, ohne Dauerlast. Er liest Prozessor, Kernzuordnung (Fuse-Maske, APIC) und prüft die Messwerte
 auf Plausibilität (Temperatur, Leistung, Takt). Er schreibt einen Curve-Optimizer-Wert auf einen Kern, liest ihn zurück und
 stellt den alten wieder her, auch jenseits von −30. Das Ergebnis ist eine Zeile je Prüfung (bestanden, durchgefallen, nicht
-geprüft) und eine Datei zum Teilen (`pbo diag`, [ADR-0012](../adr/0012-pruefstrategie.md)), samt Prüfstatus der
+geprüft) und eine Datei zum Teilen (`pbo diag`, [ADR-0016](../adr/0016-wann-etwas-fertig-ist.md)), samt Prüfstatus der
 Prozessorfamilie ([ADR-0005](../adr/0005-smu-zugriff.md)).
 
 Zweck: **Vor einer Nacht erfahren, ob das Programm auf diesem Rechner verlässlich arbeitet**, besonders für Familien, die
@@ -228,7 +228,7 @@ Die Zahlen (Zähler, Obergrenze, Takt der Messwerttabelle) sind offen und gehen 
      angeforderte Zustand, nicht der tatsächliche Takt. **Zen 4 und Zen 5 sind nicht gemessen:** Dort gilt eine andere
      Umrechnung der VID (SVI3), und die Telemetrieadresse ist in der Bibliothek für Zen 4 als unbekannt markiert, für Zen 5
      fehlt sie. Die MSR ist architektonisch und wahrscheinlich lesbar. Bis zur Messung steht dort „nicht verfügbar" statt
-     einer Zahl, und `families.toml` bekommt dafür einen Prüfstatus für die Spannung ([ADR-0005](../adr/0005-smu-zugriff.md)).
+     einer Zahl, und die Familientabelle bekommt dafür einen Prüfstatus für die Spannung ([ADR-0005](../adr/0005-smu-zugriff.md)).
 
 ## Prüfstein
 

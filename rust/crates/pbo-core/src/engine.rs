@@ -98,6 +98,26 @@ pub fn classify_ycruncher(line: &str) -> Line {
     }
 }
 
+/// Whether an engine that is gone never got going, rather than having been brought down by the core it ran on. Windows says so
+/// with a code of its own when a program cannot be started (a missing or damaged library, no access), and an engine that
+/// refuses its settings or this processor ends by itself, with an ordinary code, within moments. Neither says anything about the
+/// core. A crash (any other code of the 0xC000_0000 kind) does, however early it comes.
+pub fn never_got_going(exit_code: Option<u32>, seconds_run: f64) -> bool {
+    const CANNOT_START: [u32; 6] = [
+        0xC000_0022, // access denied
+        0xC000_007B, // bad image
+        0xC000_0135, // library not found
+        0xC000_0138, // ordinal not found
+        0xC000_0139, // entry point not found
+        0xC000_0142, // library initialization failed
+    ];
+    match exit_code {
+        Some(code) if CANNOT_START.contains(&code) => true,
+        Some(code) => code < 0x8000_0000 && seconds_run < 5.0,
+        None => false,
+    }
+}
+
 /// Counts finished sweeps of Prime95's FFT list: one is done the moment a size comes round a second time.
 #[derive(Debug, Default, Clone)]
 pub struct Prime95Cycles {
@@ -269,12 +289,32 @@ impl YcSet {
 /// never runs past this, so an engine that stops reporting cannot hold a core for ever.
 pub const AUTO_RUNTIME_CAP_SECONDS: u64 = 3600;
 
-/// The whole of prime.txt. Prime95 30.x folds local.txt into prime.txt on start, so every setting goes into the one
-/// file; and it picks its own worker count unless `NumWorkers` and `CoresPerTest` are pinned to 1, which otherwise
+/// Which instruction sets Prime95 may use, one `name=value` line each.
+fn prime95_cpu_switches(mode: Prime95Mode) -> [String; 4] {
+    let flag = |on: bool| u8::from(on);
+    [
+        format!("CpuSupportsAVX={}", flag(mode >= Prime95Mode::Avx)),
+        format!("CpuSupportsAVX2={}", flag(mode >= Prime95Mode::Avx2)),
+        format!("CpuSupportsFMA3={}", flag(mode >= Prime95Mode::Avx2)),
+        format!("CpuSupportsAVX512F={}", flag(mode >= Prime95Mode::Avx512)),
+    ]
+}
+
+/// The whole of local.txt: the instruction sets once more. Prime95 30.8 reads them from this file only and, without it,
+/// runs every choice with the fastest set the processor has; 30.19 folds the file into prime.txt on start, where they
+/// say the same. Measured on both with each of SSE, AVX and AVX2, by the FFT type Prime95 itself names.
+pub fn prime95_local_config(mode: Prime95Mode) -> String {
+    let mut out = prime95_cpu_switches(mode).join("\r\n");
+    out.push_str("\r\n");
+    out
+}
+
+/// The whole of prime.txt. Every setting goes into it; the instruction sets are needed in local.txt as well (see
+/// [`prime95_local_config`]). Prime95 picks its own worker count unless `NumWorkers` and `CoresPerTest` are pinned to 1, which otherwise
 /// spreads the load across cores and makes single-core testing meaningless.
 pub fn prime95_config(mode: Prime95Mode, fft: FftPreset, memory_mb: u32, threads: u32) -> String {
     let (min_fft, max_fft) = fft.range();
-    let flag = |on: bool| u8::from(on);
+    let [avx, avx2, fma3, avx512] = prime95_cpu_switches(mode);
     let lines = [
         "StressTester=1".to_string(),
         "UsePrimenet=0".to_string(),
@@ -283,10 +323,10 @@ pub fn prime95_config(mode: Prime95Mode, fft: FftPreset, memory_mb: u32, threads
         // Round-off and input checking is what turns a wrong result into a reported error, not a silent one.
         "ErrorCheck=1".to_string(),
         "SumInputsErrorCheck=1".to_string(),
-        format!("CpuSupportsAVX={}", flag(mode >= Prime95Mode::Avx)),
-        format!("CpuSupportsAVX2={}", flag(mode >= Prime95Mode::Avx2)),
-        format!("CpuSupportsFMA3={}", flag(mode >= Prime95Mode::Avx2)),
-        format!("CpuSupportsAVX512F={}", flag(mode >= Prime95Mode::Avx512)),
+        avx,
+        avx2,
+        fma3,
+        avx512,
         format!("MinTortureFFT={min_fft}"),
         format!("MaxTortureFFT={max_fft}"),
         format!("TortureMem={memory_mb}"),
@@ -440,6 +480,18 @@ mod tests {
                 "a failure by mistake: {line}"
             );
         }
+    }
+
+    #[test]
+    fn an_engine_that_cannot_start_is_not_a_failed_core_and_a_crash_is() {
+        assert!(never_got_going(Some(0xC000_0135), 1.0));
+        assert!(never_got_going(Some(0xC000_0135), 60.0));
+        assert!(never_got_going(Some(1), 1.0));
+        // Ended by itself in the middle of a test, or crashed at once: the core is held to account.
+        assert!(!never_got_going(Some(1), 40.0));
+        assert!(!never_got_going(Some(0xC000_0005), 1.0));
+        assert!(!never_got_going(Some(0xC000_001D), 1.0));
+        assert!(!never_got_going(None, 1.0));
     }
 
     #[test]

@@ -61,6 +61,15 @@ jobs:
           ./target/release/pbo.exe version
           Get-FileHash ./target/release/pbo.exe -Algorithm SHA256 | Format-List
 
+      # The way of a person who has just downloaded the program: 1.2.0 was released with a setup that refused every download.
+      - name: The program alone in an empty folder installs its test programs
+        shell: pwsh
+        run: |
+          $fresh = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "fresh")
+          Copy-Item ./target/release/pbo.exe $fresh
+          & (Join-Path $fresh "pbo.exe") setup all
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
   vectors-csharp:
     # The same vectors, run by the program that exists today. Parity vectors must hold in both languages.
     runs-on: windows-latest
